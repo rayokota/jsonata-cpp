@@ -2658,6 +2658,10 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         }
     }
 
+    // Start the timeout clock and the depth count for this evaluation, and
+    // restore those of any enclosing evaluation that shares the same bounds.
+    Timebox::Scope timeboxScope(*exec_env);
+
     // TODO: capture timestamp for $now() and $millis() functions
     // timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
     //     std::chrono::system_clock::now().time_since_epoch()).count();
@@ -2733,6 +2737,10 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
             exec_env->bind(key, value);
         }
     }
+
+    // Start the timeout clock and the depth count for this evaluation, and
+    // restore those of any enclosing evaluation that shares the same bounds.
+    Timebox::Scope timeboxScope(*exec_env);
 
     std::any processedInput = anyInput;
     if (anyInput.has_value() && Utils::isArray(anyInput) &&

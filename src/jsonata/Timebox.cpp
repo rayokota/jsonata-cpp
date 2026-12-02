@@ -18,19 +18,69 @@
  */
 #include "jsonata/Timebox.h"
 
+#include <unordered_map>
+
 #include "jsonata/JException.h"
 #include "jsonata/Jsonata.h"
 #include "jsonata/Parser.h"
 
 namespace jsonata {
 
+namespace {
+// State of the evaluation in progress on this thread, per timebox. An entry
+// exists only while an evaluation is in progress (see Timebox::start/restore).
+thread_local std::unordered_map<const Timebox*, Timebox::State> states;
+}  // namespace
+
 Timebox::Timebox(Frame& expr) : Timebox(expr, 5000L, 100) {}
 
 Timebox::Timebox(Frame& expr, std::optional<int64_t> timeout,
                  std::optional<int64_t> maxDepth)
-    : timeout_(timeout), maxDepth_(maxDepth), depth_(0) {
-    startTime_ = std::chrono::steady_clock::now();
+    : timeout_(timeout), maxDepth_(maxDepth) {
     initialize(expr);
+}
+
+Timebox::~Timebox() { states.erase(this); }
+
+Timebox::State& Timebox::state() { return states[this]; }
+
+int64_t Timebox::getCurrentDepth() const {
+    auto it = states.find(this);
+    return it == states.end() ? 0 : it->second.depth;
+}
+
+std::optional<Timebox::State> Timebox::start() {
+    std::optional<State> prev;
+    auto it = states.find(this);
+    if (it != states.end()) {
+        prev = it->second;
+    }
+    states[this] = State{};
+    return prev;
+}
+
+void Timebox::restore(std::optional<State> prev) {
+    if (prev.has_value()) {
+        states[this] = *prev;
+    } else {
+        states.erase(this);
+    }
+}
+
+Timebox::Scope::Scope(const Frame& env) : timebox_(nullptr) {
+    auto bound = env.lookup("__timebox");
+    if (bound.has_value()) {
+        if (auto* timebox = std::any_cast<Timebox*>(&bound)) {
+            timebox_ = *timebox;
+            prev_ = timebox_->start();
+        }
+    }
+}
+
+Timebox::Scope::~Scope() {
+    if (timebox_ != nullptr) {
+        timebox_->restore(prev_);
+    }
 }
 
 void Timebox::initialize(Frame& expr) {
@@ -58,21 +108,24 @@ void Timebox::initialize(Frame& expr) {
     // Store callbacks in the environment for lookup during evaluation
     expr.bind("__evaluate_entry", entryCallback);
     expr.bind("__evaluate_exit", exitCallback);
+    // Lets Jsonata::evaluate start a new evaluation (see Timebox::Scope)
+    expr.bind("__timebox", this);
 }
 
 void Timebox::onEvaluateEntry() {
-    depth_++;
-    checkRunnaway();
+    state().depth++;
+    checkRunaway();
 }
 
 void Timebox::onEvaluateExit() {
-    depth_--;
-    checkRunnaway();
+    state().depth--;
+    checkRunaway();
 }
 
-void Timebox::checkRunnaway() {
+void Timebox::checkRunaway() {
+    const State& current = state();
     // Check stack depth
-    if (maxDepth_.has_value() && depth_ > *maxDepth_) {
+    if (maxDepth_.has_value() && current.depth > *maxDepth_) {
         throw JException("D1011", -1);
     }
 
@@ -80,7 +133,7 @@ void Timebox::checkRunnaway() {
     if (timeout_.has_value()) {
         auto currentTime = std::chrono::steady_clock::now();
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           currentTime - startTime_)
+                           currentTime - current.startTime)
                            .count();
 
         if (elapsed > *timeout_) {

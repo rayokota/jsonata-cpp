@@ -2703,15 +2703,15 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         for (const auto& [key, value] : bindings->getBindings()) {
             exec_env->bind(key, value);
         }
+        // and the runtime bounds that go with the callbacks copied above, so
+        // that an evaluation nested in this one (whose frames descend from
+        // exec_env) finds them too
+        exec_env->shareRuntimeBounds(*bindings);
     }
 
     // Start the timeout clock and the depth count for this evaluation, and
     // restore those of any enclosing evaluation that shares the same bounds.
-    // Bounds set on the bindings frame take precedence, as its callbacks are
-    // copied into exec_env above.
-    Timebox::Scope timeboxScope(bindings && bindings->getTimebox()
-                                    ? bindings->getTimebox()
-                                    : Timebox::find(*exec_env));
+    Timebox::Scope timeboxScope(Timebox::find(*exec_env));
 
     // TODO: capture timestamp for $now() and $millis() functions
     // timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2787,15 +2787,15 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
         for (const auto& [key, value] : bindings->getBindings()) {
             exec_env->bind(key, value);
         }
+        // and the runtime bounds that go with the callbacks copied above, so
+        // that an evaluation nested in this one (whose frames descend from
+        // exec_env) finds them too
+        exec_env->shareRuntimeBounds(*bindings);
     }
 
     // Start the timeout clock and the depth count for this evaluation, and
     // restore those of any enclosing evaluation that shares the same bounds.
-    // Bounds set on the bindings frame take precedence, as its callbacks are
-    // copied into exec_env above.
-    Timebox::Scope timeboxScope(bindings && bindings->getTimebox()
-                                    ? bindings->getTimebox()
-                                    : Timebox::find(*exec_env));
+    Timebox::Scope timeboxScope(Timebox::find(*exec_env));
 
     std::any processedInput = anyInput;
     if (anyInput.has_value() && Utils::isArray(anyInput) &&

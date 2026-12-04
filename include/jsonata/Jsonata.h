@@ -71,6 +71,9 @@ class Frame {
     EntryCallback entryCallback_;
     ExitCallback exitCallback_;
     std::unique_ptr<class Timebox> timebox_;
+    // Runtime bounds of another frame, used when this frame has none of its
+    // own (see shareRuntimeBounds)
+    class Timebox* sharedTimebox_ = nullptr;
 
   public:
     bool isParallelCall = false;
@@ -101,9 +104,20 @@ class Frame {
     // Parent access
     const std::shared_ptr<Frame>& getParent() const { return parent_; }
 
-    // Runtime bounds set on this frame (see setRuntimeBounds), or nullptr. Kept
-    // out of the bindings so that a user variable cannot shadow it.
-    class Timebox* getTimebox() const { return timebox_.get(); }
+    // Runtime bounds set on this frame (see setRuntimeBounds) or shared with
+    // it (see shareRuntimeBounds), or nullptr. Kept out of the bindings so that
+    // a user variable cannot shadow it.
+    class Timebox* getTimebox() const {
+        return timebox_ ? timebox_.get() : sharedTimebox_;
+    }
+
+    // Uses the runtime bounds of another frame, which must outlive this
+    // frame's use, when this frame has none of its own: e.g. an evaluation
+    // frame that the runtime bounds callbacks of a bindings frame are copied
+    // into, so that the bounds are found together with the callbacks
+    void shareRuntimeBounds(const Frame& other) {
+        sharedTimebox_ = other.getTimebox();
+    }
 
     // Bindings access
     const nlohmann::ordered_map<std::string, std::any>& getBindings() const {

@@ -27,6 +27,8 @@ std::string errorOf(Jsonata& expr, const nlohmann::ordered_json& input) {
 // Not a tail call, so each level of recursion adds to the depth
 const char* kRecursion =
     "($f := function($n) { $n = 0 ? $wait() : 1 + $f($n - 1) }; $f(n))";
+const char* kRecursionToInner =
+    "($f := function($n) { $n = 0 ? $inner() : 1 + $f($n - 1) }; $f(n))";
 
 }  // namespace
 
@@ -160,6 +162,26 @@ TEST(TimeboxTest, timeoutCoversTailCallsOfFunctionAppliedOutsideEvaluation) {
     } catch (const JException& e) {
         EXPECT_EQ(e.getError(), "D1012");
     }
+}
+
+TEST(TimeboxTest, nestedEvaluationFindsBoundsOfBindingsFrame) {
+    // the bounds are set only on the bindings frame; each evaluation needs a
+    // depth of about 35, so together they exceed 50
+    Jsonata expr(kRecursionToInner);
+    auto ast = expr.parse(
+        "($g := function($n) { $n = 0 ? 0 : 1 + $g($n - 1) }; $g(10))");
+    auto frame = expr.createFrame();
+    frame->setRuntimeBounds(std::nullopt, 50);
+    expr.registerFunction(
+        "inner", JFunction([&](const Utils::JList&, const std::any&,
+                               std::shared_ptr<Frame> env) -> std::any {
+            // a native function evaluating a parsed expression in the frame
+            // it was called from
+            return expr.evaluate(ast, std::any{}, env);
+        }));
+    EXPECT_EQ(expr.evaluate(nlohmann::ordered_json{{"n", 10}}, frame)
+                  .get<int64_t>(),
+              20);
 }
 
 TEST(TimeboxTest, timeoutStillEnforced) {

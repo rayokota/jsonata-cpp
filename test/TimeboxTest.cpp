@@ -143,6 +143,25 @@ TEST(TimeboxTest, nestedEvaluationWithSameBoundsRestoresDepthAfterError) {
     EXPECT_EQ(deepError, "D1011");
 }
 
+TEST(TimeboxTest, timeoutCoversTailCallsOfFunctionAppliedOutsideEvaluation) {
+    // A function obtained from a parsed expression and applied afterwards,
+    // outside any evaluation: its tail calls run in apply()'s trampoline, and
+    // the timeout covers all of them (200000 tail calls take far longer than
+    // 100ms)
+    Jsonata evaluator(defaultRegexEngine(), 100, std::nullopt);
+    auto env = evaluator.getEnvironment();
+    auto fn = evaluator.evaluate(
+        evaluator.parse(
+            "($f := function($n) { $n = 0 ? 0 : $f($n - 1) }; $f)"),
+        std::any{}, env);
+    try {
+        evaluator.apply(fn, Utils::JList{int64_t(200000)}, std::any{}, env);
+        FAIL() << "Expected JException D1012";
+    } catch (const JException& e) {
+        EXPECT_EQ(e.getError(), "D1012");
+    }
+}
+
 TEST(TimeboxTest, timeoutStillEnforced) {
     Jsonata expr("$wait()", defaultRegexEngine(), 100, std::nullopt);
     expr.registerFunction<int64_t>("wait", []() {

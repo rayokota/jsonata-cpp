@@ -201,6 +201,24 @@ class SequenceScope {
     bool previousActive_;
 };
 
+// Makes an instance the thread's current one while it is alive, then restores
+// the previous one
+class CurrentInstanceScope {
+  public:
+    explicit CurrentInstanceScope(Jsonata* instance)
+        : previous_(Jsonata::currentInstance_) {
+        Jsonata::currentInstance_ = instance;
+    }
+
+    ~CurrentInstanceScope() { Jsonata::currentInstance_ = previous_; }
+
+    CurrentInstanceScope(const CurrentInstanceScope&) = delete;
+    CurrentInstanceScope& operator=(const CurrentInstanceScope&) = delete;
+
+  private:
+    Jsonata* previous_;
+};
+
 // Covers one top-level evaluate() call. While it is alive, frames created by
 // createEvaluationFrame() are recorded and sequences are limited to the
 // evaluated expression's max sequence length; when it is destroyed, by a
@@ -323,11 +341,7 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         // It also evaluates as this instance, like the JSON overloads, rather
         // than whichever instance was constructed last on this thread (which
         // may since have been destroyed), and restores the previous one after
-        struct CurrentInstanceScope {
-            Jsonata* previous;
-            ~CurrentInstanceScope() { currentInstance_ = previous; }
-        } instanceScope{currentInstance_};
-        currentInstance_ = this;
+        CurrentInstanceScope instanceScope(this);
         return getPerThreadInstance()->_evaluate(expr, input, environment);
     }
     // A nested call (e.g. from a native function) is an evaluation of its own:
@@ -2823,6 +2837,32 @@ std::any Jsonata::apply(const std::any& proc, const Utils::JList& args,
                         const std::any& input,
                         std::shared_ptr<Frame> environment) {
     // Java reference implementation: Jsonata.java lines 1674-1695
+
+    // A standalone call (no evaluation in progress, e.g. host code applying a
+    // function obtained from an earlier evaluation) is an evaluation of its
+    // own: hold this instance's max sequence length, the runtime bounds of
+    // the function's environment and this instance as the current one for the
+    // whole application, including the tail-call trampoline below, so that a
+    // tail-recursive function cannot restart its timeout on every iteration
+    std::optional<SequenceScope> sequenceScope;
+    std::optional<Timebox::Scope> timeboxScope;
+    std::optional<CurrentInstanceScope> instanceScope;
+    if (!sequenceScopeActive) {
+        sequenceScope.emplace(sequence_);
+        std::shared_ptr<Frame> procEnv = environment;
+        if (proc.type() == typeid(std::shared_ptr<Parser::Symbol>)) {
+            const auto& symbol =
+                std::any_cast<const std::shared_ptr<Parser::Symbol>&>(proc);
+            if (symbol &&
+                symbol->environment.type() == typeid(std::shared_ptr<Frame>)) {
+                procEnv = std::any_cast<std::shared_ptr<Frame>>(
+                    symbol->environment);
+            }
+        }
+        timeboxScope.emplace(procEnv ? Timebox::find(*procEnv) : nullptr);
+        instanceScope.emplace(this);
+    }
+
     applyCount++;
     auto result = applyInner(proc, args, input, environment);
 

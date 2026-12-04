@@ -308,10 +308,12 @@ class Jsonata {
         size_t exprIndex;
     };
 
-    // Evaluates a subexpression of the evaluation in progress. Unlike the
-    // public evaluate(ast, input, env), which may also be called from outside
-    // an evaluation (e.g. by a native function), it never starts runtime
-    // bounds, so it costs nothing extra per node.
+    // Evaluates a subexpression of the evaluation in progress, sharing its
+    // runtime bounds, so it costs nothing extra per node. Unlike the public
+    // evaluate(ast, input, env), whose every call (e.g. from a native function)
+    // starts its runtime bounds afresh, it is for the evaluator's own recursion
+    // and $eval. With no evaluation in progress, it evaluates as a top-level
+    // call.
     std::any evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
                               const std::any& input,
                               std::shared_ptr<Frame> environment);

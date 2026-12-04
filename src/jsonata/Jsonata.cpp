@@ -330,19 +330,24 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         currentInstance_ = this;
         return getPerThreadInstance()->_evaluate(expr, input, environment);
     }
-    // A nested evaluation whose runtime bounds are not in effect on this thread
-    // yet (e.g. a native function evaluating another bounded parsed expression)
-    // starts them, while recursion and $eval, whose bounds are already in
-    // effect, keep the state of the enclosing evaluation
-    Timebox* timebox = environment ? Timebox::find(*environment) : nullptr;
-    Timebox::Scope timeboxScope(
-        timebox != nullptr && !timebox->isActive() ? timebox : nullptr);
+    // A nested call (e.g. from a native function) is an evaluation of its own:
+    // it starts its runtime bounds afresh and restores those of the enclosing
+    // evaluation afterwards, even if they are the same bounds. The evaluator's
+    // own recursion and $eval, which share the enclosing state, go through
+    // evaluateInternal() instead.
+    Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
+                                            : nullptr);
     return getPerThreadInstance()->_evaluate(expr, input, environment);
 }
 
 std::any Jsonata::evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
                                    const std::any& input,
                                    std::shared_ptr<Frame> environment) {
+    if (!sequenceScopeActive) {
+        // No evaluation in progress (e.g. apply() of a function obtained from
+        // an earlier evaluation): evaluate as a top-level call
+        return evaluate(expr, input, environment);
+    }
     return getPerThreadInstance()->_evaluate(expr, input, environment);
 }
 
@@ -2725,7 +2730,7 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         // Set thread-local input/environment for this evaluation
         tls_input_ = processedInput;
         tls_environment_ = exec_env;
-        result = evaluate(expression_, processedInput, exec_env);
+        result = evaluateInternal(expression_, processedInput, exec_env);
         result = Utils::convertNulls(result);
         // Convert result back to nlohmann::ordered_json
         return anyToOrderedJson(result);
@@ -2796,7 +2801,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
     try {
         tls_input_ = processedInput;
         tls_environment_ = exec_env;
-        result = evaluate(expression_, processedInput, exec_env);
+        result = evaluateInternal(expression_, processedInput, exec_env);
         result = Utils::convertNulls(result);
         // Convert result to nlohmann::json
         return anyToJson(result);

@@ -95,8 +95,6 @@ class Timebox {
     std::optional<int64_t> getMaxDepth() const { return maxDepth_; }
     // Depth of the current evaluation on this thread
     int64_t getCurrentDepth() const;
-    // Whether an evaluation with these bounds is in progress on this thread
-    bool isActive() const;
 
     // Runtime check method
     void checkRunaway();

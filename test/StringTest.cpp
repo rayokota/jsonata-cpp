@@ -333,6 +333,21 @@ TEST_F(StringTest, sequenceGuardrailAllowsExactLimitRangeTest) {
     EXPECT_EQ(expr.evaluate(nullptr), nlohmann::ordered_json({0, 1, 2}));
 }
 
+TEST_F(StringTest, sequenceGuardrailAppliesToFunctionsAppliedOutsideEvaluationTest) {
+    // A function obtained from a parsed expression and applied afterwards,
+    // outside any evaluation, still has the expression's max sequence length
+    Jsonata evaluator(defaultRegexEngine(), std::nullopt, std::nullopt, 3);
+    auto env = evaluator.getEnvironment();
+    auto fn = evaluator.evaluate(evaluator.parse("function() { [1..4] }"),
+                                 std::any{}, env);
+    try {
+        evaluator.apply(fn, Utils::JList{}, std::any{}, env);
+        FAIL() << "Expected JException D2015";
+    } catch (const JException& e) {
+        EXPECT_EQ(e.getError(), "D2015");
+    }
+}
+
 TEST_F(StringTest, sequenceGuardrailAppliesToParsedExpressionsTest) {
     Jsonata evaluator(defaultRegexEngine(), std::nullopt, std::nullopt, 2);
     auto ast = evaluator.parse("[0..3]");

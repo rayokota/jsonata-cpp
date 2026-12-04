@@ -124,6 +124,25 @@ TEST(TimeboxTest, nestedParsedExpressionDepthResetsAfterError) {
     EXPECT_EQ(deepError, "D1011");
 }
 
+TEST(TimeboxTest, nestedEvaluationWithSameBoundsRestoresDepthAfterError) {
+    Jsonata outer("$inner() + 1", defaultRegexEngine(), std::nullopt, 50);
+    auto deepAst = outer.parse(
+        "($f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(1000))");
+    std::string deepError;
+    outer.registerFunction<int64_t>("inner", [&]() {
+        // a nested evaluation with the enclosing evaluation's own bounds
+        try {
+            outer.evaluate(deepAst, std::any{}, outer.getEnvironment());
+        } catch (const JException& e) {
+            deepError = e.getError();
+        }
+        return int64_t(1);
+    });
+    // the depth of the failed nested evaluation is not left on this one
+    EXPECT_EQ(outer.evaluate(nullptr).get<int64_t>(), 2);
+    EXPECT_EQ(deepError, "D1011");
+}
+
 TEST(TimeboxTest, timeoutStillEnforced) {
     Jsonata expr("$wait()", defaultRegexEngine(), 100, std::nullopt);
     expr.registerFunction<int64_t>("wait", []() {

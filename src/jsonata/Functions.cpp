@@ -5035,7 +5035,9 @@ std::any Functions::functionEval(const std::string& expr,
             // Java reference line 2393: result =
             // Jsonata.current.get().evaluate(ast.ast, input, env); Use CURRENT
             // instance to evaluate the parsed AST with current context
-            auto result = currentInstance->evaluate(expressionAst, input, env);
+            // (sharing the enclosing evaluation's runtime bounds)
+            auto result =
+                currentInstance->evaluateInternal(expressionAst, input, env);
             return result;
         } catch (const JException&) {
             // Re-throw JSONata exceptions as-is

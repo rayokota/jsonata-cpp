@@ -99,7 +99,7 @@ class Frame {
     void setEvaluateExitCallback(ExitCallback callback);
 
     // Parent access
-    std::shared_ptr<Frame> getParent() const { return parent_; }
+    const std::shared_ptr<Frame>& getParent() const { return parent_; }
 
     // Runtime bounds set on this frame (see setRuntimeBounds), or nullptr. Kept
     // out of the bindings so that a user variable cannot shadow it.
@@ -309,6 +309,14 @@ class Jsonata {
         std::any data;
         size_t exprIndex;
     };
+
+    // Evaluates a subexpression of the evaluation in progress. Unlike the
+    // public evaluate(ast, input, env), which may also be called from outside
+    // an evaluation (e.g. by a native function), it never starts runtime
+    // bounds, so it costs nothing extra per node.
+    std::any evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
+                              const std::any& input,
+                              std::shared_ptr<Frame> environment);
 
     // Core evaluation method
     std::any _evaluate(std::shared_ptr<Parser::Symbol> expr,

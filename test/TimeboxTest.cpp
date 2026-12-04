@@ -88,6 +88,42 @@ TEST(TimeboxTest, userBindingNamedLikeInternalState) {
     EXPECT_EQ(expr.evaluate(nullptr, frame).get<int64_t>(), 42);
 }
 
+TEST(TimeboxTest, nestedParsedExpressionStartsItsOwnTimeout) {
+    // parse before constructing the outer expression, which replaces the
+    // thread's current parser
+    Jsonata inner(defaultRegexEngine(), 100, std::nullopt);
+    auto innerAst = inner.parse("1 + 1");
+    Jsonata outer("$inner()");
+    outer.registerFunction<int64_t>("inner", [&]() {
+        return std::any_cast<int64_t>(
+            inner.evaluate(innerAst, std::any{}, inner.getEnvironment()));
+    });
+    EXPECT_EQ(outer.evaluate(nullptr).get<int64_t>(), 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(outer.evaluate(nullptr).get<int64_t>(), 2);
+}
+
+TEST(TimeboxTest, nestedParsedExpressionDepthResetsAfterError) {
+    Jsonata inner(defaultRegexEngine(), std::nullopt, 50);
+    auto deepAst = inner.parse(
+        "($f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(1000))");
+    auto shallowAst = inner.parse(
+        "($f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(1))");
+    Jsonata outer("$inner()");
+    std::string deepError;
+    outer.registerFunction<int64_t>("inner", [&]() {
+        try {
+            inner.evaluate(deepAst, std::any{}, inner.getEnvironment());
+        } catch (const JException& e) {
+            deepError = e.getError();
+        }
+        return std::any_cast<int64_t>(
+            inner.evaluate(shallowAst, std::any{}, inner.getEnvironment()));
+    });
+    EXPECT_EQ(outer.evaluate(nullptr).get<int64_t>(), 1);
+    EXPECT_EQ(deepError, "D1011");
+}
+
 TEST(TimeboxTest, timeoutStillEnforced) {
     Jsonata expr("$wait()", defaultRegexEngine(), 100, std::nullopt);
     expr.registerFunction<int64_t>("wait", []() {

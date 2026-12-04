@@ -44,6 +44,8 @@ Timebox::Timebox(Frame& expr, std::optional<int64_t> timeout,
 
 Timebox::State& Timebox::state() { return states[this]; }
 
+bool Timebox::isActive() const { return states.count(this) != 0; }
+
 int64_t Timebox::getCurrentDepth() const {
     auto it = states.find(this);
     return it == states.end() ? 0 : it->second.depth;

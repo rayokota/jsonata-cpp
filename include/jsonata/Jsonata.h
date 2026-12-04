@@ -101,6 +101,10 @@ class Frame {
     // Parent access
     std::shared_ptr<Frame> getParent() const { return parent_; }
 
+    // Runtime bounds set on this frame (see setRuntimeBounds), or nullptr. Kept
+    // out of the bindings so that a user variable cannot shadow it.
+    class Timebox* getTimebox() const { return timebox_.get(); }
+
     // Bindings access
     const nlohmann::ordered_map<std::string, std::any>& getBindings() const {
         return bindings_;

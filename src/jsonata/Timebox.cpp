@@ -67,13 +67,19 @@ void Timebox::restore(std::optional<State> prev) {
     }
 }
 
-Timebox::Scope::Scope(const Frame& env) : timebox_(nullptr) {
-    auto bound = env.lookup("__timebox");
-    if (bound.has_value()) {
-        if (auto* timebox = std::any_cast<Timebox*>(&bound)) {
-            timebox_ = *timebox;
-            prev_ = timebox_->start();
+Timebox* Timebox::find(const Frame& env) {
+    for (const Frame* frame = &env; frame != nullptr;
+         frame = frame->getParent().get()) {
+        if (Timebox* timebox = frame->getTimebox()) {
+            return timebox;
         }
+    }
+    return nullptr;
+}
+
+Timebox::Scope::Scope(Timebox* timebox) : timebox_(timebox) {
+    if (timebox_ != nullptr) {
+        prev_ = timebox_->start();
     }
 }
 
@@ -108,8 +114,6 @@ void Timebox::initialize(Frame& expr) {
     // Store callbacks in the environment for lookup during evaluation
     expr.bind("__evaluate_entry", entryCallback);
     expr.bind("__evaluate_exit", exitCallback);
-    // Lets Jsonata::evaluate start a new evaluation (see Timebox::Scope)
-    expr.bind("__timebox", this);
 }
 
 void Timebox::onEvaluateEntry() {

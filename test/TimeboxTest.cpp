@@ -77,6 +77,17 @@ TEST(TimeboxTest, depthResetsAfterErrorOfParsedExpression) {
               1);
 }
 
+TEST(TimeboxTest, userBindingNamedLikeInternalState) {
+    Jsonata expr("$__timebox", defaultRegexEngine(), 100, std::nullopt);
+    auto frame = expr.createFrame();
+    frame->bind("__timebox", int64_t(42));
+    EXPECT_EQ(expr.evaluate(nullptr, frame).get<int64_t>(), 42);
+    // the user's variable does not hide the bounds: each evaluation still
+    // starts its own clock
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(expr.evaluate(nullptr, frame).get<int64_t>(), 42);
+}
+
 TEST(TimeboxTest, timeoutStillEnforced) {
     Jsonata expr("$wait()", defaultRegexEngine(), 100, std::nullopt);
     expr.registerFunction<int64_t>("wait", []() {

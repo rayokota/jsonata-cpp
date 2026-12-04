@@ -55,12 +55,12 @@ class Timebox {
     };
 
     /**
-     * Starts a new evaluation for the timebox bound in the given frame (if
-     * any) and restores the enclosing evaluation on destruction.
+     * Starts a new evaluation for the given timebox (if any) and restores the
+     * enclosing evaluation on destruction.
      */
     class Scope {
       public:
-        explicit Scope(const Frame& env);
+        explicit Scope(Timebox* timebox);
         ~Scope();
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
@@ -85,6 +85,10 @@ class Timebox {
      */
     Timebox(Frame& expr, std::optional<int64_t> timeout,
             std::optional<int64_t> maxDepth);
+
+    // Returns the runtime bounds set on the given frame or its nearest
+    // ancestor that has any, or nullptr
+    static Timebox* find(const Frame& env);
 
     // Getters
     std::optional<int64_t> getTimeout() const { return timeout_; }

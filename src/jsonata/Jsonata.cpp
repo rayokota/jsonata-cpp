@@ -260,7 +260,6 @@ void Frame::setEvaluateExitCallback(ExitCallback callback) {
 Jsonata::Jsonata(RegexEngine regexEngine, std::optional<int64_t> timeout,
                  std::optional<int64_t> stack, std::optional<int64_t> sequence)
     : regexEngine_(regexEngine), sequence_(sequence) {
-    parser_ = std::make_unique<Parser>();
     currentInstance_ = this;
     // Initialize environment like Java does: environment =
     // createFrame(staticFrame)
@@ -300,7 +299,12 @@ Jsonata Jsonata::jsonata(const std::string& expression, RegexEngine regexEngine,
 }
 
 std::shared_ptr<Parser::Symbol> Jsonata::parse(const std::string& expression) {
-    return parser_->parse(expression, false, regexEngine_);
+    // Use a new parser for each parse, as the constructor does: a Parser makes
+    // itself the thread's current parser when it is constructed and its
+    // symbols look it up while parsing, so a parser kept from an earlier
+    // construction could be stale (or destroyed) by the time it parses
+    Parser parser;
+    return parser.parse(expression, false, regexEngine_);
 }
 
 std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
@@ -316,6 +320,14 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         SequenceScope scope(sequence_);
         Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
                                                 : nullptr);
+        // It also evaluates as this instance, like the JSON overloads, rather
+        // than whichever instance was constructed last on this thread (which
+        // may since have been destroyed), and restores the previous one after
+        struct CurrentInstanceScope {
+            Jsonata* previous;
+            ~CurrentInstanceScope() { currentInstance_ = previous; }
+        } instanceScope{currentInstance_};
+        currentInstance_ = this;
         return getPerThreadInstance()->_evaluate(expr, input, environment);
     }
     // A nested evaluation whose runtime bounds are not in effect on this thread

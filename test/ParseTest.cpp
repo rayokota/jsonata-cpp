@@ -26,9 +26,15 @@ TEST(ParseTest, parseWithExpressionConstructor) {
     EXPECT_EQ(parseAndEvaluate(expr, "1 + 1"), 2);
 }
 
-TEST(ParseTest, parseWithCopiedInstance) {
+TEST(ParseTest, parseWithFactoryInstance) {
     Jsonata expr = Jsonata::jsonata("1");
     EXPECT_EQ(parseAndEvaluate(expr, "1 + 1"), 2);
+}
+
+TEST(ParseTest, parseWithCopiedInstance) {
+    Jsonata original("1");
+    Jsonata copy(original);
+    EXPECT_EQ(parseAndEvaluate(copy, "1 + 1"), 2);
 }
 
 TEST(ParseTest, parseAfterAnotherInstanceIsConstructed) {
@@ -36,6 +42,19 @@ TEST(ParseTest, parseAfterAnotherInstanceIsConstructed) {
     // constructing another instance creates (and destroys) another parser
     { Jsonata other("1"); }
     EXPECT_EQ(parseAndEvaluate(expr, "1 + 1"), 2);
+}
+
+TEST(ParseTest, parsedExpressionEvaluatesAsItsOwnInstance) {
+    Jsonata expr(defaultRegexEngine());
+    Jsonata* evaluatedAs = nullptr;
+    expr.registerFunction<int64_t>("probe", [&]() {
+        evaluatedAs = Jsonata::getCurrentInstance();
+        return int64_t(1);
+    });
+    // constructing another instance makes it the thread's current instance
+    Jsonata other(defaultRegexEngine());
+    EXPECT_EQ(parseAndEvaluate(expr, "$probe()"), 1);
+    EXPECT_EQ(evaluatedAs, &expr);
 }
 
 TEST(ParseTest, parseRepeatedly) {

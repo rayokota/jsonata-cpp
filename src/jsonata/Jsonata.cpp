@@ -317,6 +317,14 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         // applies this instance's max sequence length, while a nested one
         // (recursive, or from $eval) keeps that of the enclosing evaluation
         SequenceScope scope(sequence_);
+        // It also evaluates as this instance, like the JSON overloads, rather
+        // than whichever instance was constructed last on this thread (which
+        // may since have been destroyed), and restores the previous one after
+        struct CurrentInstanceScope {
+            Jsonata* previous;
+            ~CurrentInstanceScope() { currentInstance_ = previous; }
+        } instanceScope{currentInstance_};
+        currentInstance_ = this;
         return getPerThreadInstance()->_evaluate(expr, input, environment);
     }
     return getPerThreadInstance()->_evaluate(expr, input, environment);

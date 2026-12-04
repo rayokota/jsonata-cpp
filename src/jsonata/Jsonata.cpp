@@ -260,7 +260,6 @@ void Frame::setEvaluateExitCallback(ExitCallback callback) {
 Jsonata::Jsonata(RegexEngine regexEngine, std::optional<int64_t> timeout,
                  std::optional<int64_t> stack, std::optional<int64_t> sequence)
     : regexEngine_(regexEngine), sequence_(sequence) {
-    parser_ = std::make_unique<Parser>();
     currentInstance_ = this;
     // Initialize environment like Java does: environment =
     // createFrame(staticFrame)
@@ -300,7 +299,12 @@ Jsonata Jsonata::jsonata(const std::string& expression, RegexEngine regexEngine,
 }
 
 std::shared_ptr<Parser::Symbol> Jsonata::parse(const std::string& expression) {
-    return parser_->parse(expression, false, regexEngine_);
+    // Use a new parser for each parse, as the constructor does: a Parser makes
+    // itself the thread's current parser when it is constructed and its
+    // symbols look it up while parsing, so a parser kept from an earlier
+    // construction could be stale (or destroyed) by the time it parses
+    Parser parser;
+    return parser.parse(expression, false, regexEngine_);
 }
 
 std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,

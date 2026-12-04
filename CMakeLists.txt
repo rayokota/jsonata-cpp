@@ -118,6 +118,7 @@ if(JSONATA_BUILD_TESTS)
         test/NullSafetyTest.cpp
         test/NumberTestSimplified.cpp
         test/ParseIntegerTest.cpp
+        test/ParseTest.cpp
         test/PartialApplicationTest.cpp
         test/SerializationTest.cpp
         test/SignatureTest.cpp

@@ -310,9 +310,14 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
     // thread
     if (!sequenceScopeActive) {
         // A top-level evaluation of a parsed expression (e.g. from parse())
-        // applies this instance's max sequence length, while a nested one
-        // (recursive, or from $eval) keeps that of the enclosing evaluation
+        // applies this instance's max sequence length and starts the timeout
+        // clock and the depth count of any runtime bounds, while a nested one
+        // (recursive, or from $eval) keeps those of the enclosing evaluation
         SequenceScope scope(sequence_);
+        std::optional<Timebox::Scope> timeboxScope;
+        if (environment) {
+            timeboxScope.emplace(*environment);
+        }
         return getPerThreadInstance()->_evaluate(expr, input, environment);
     }
     return getPerThreadInstance()->_evaluate(expr, input, environment);

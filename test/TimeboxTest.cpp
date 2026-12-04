@@ -2,9 +2,11 @@
 #include <jsonata/JException.h>
 #include <jsonata/Jsonata.h>
 
+#include <any>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <thread>
@@ -41,6 +43,38 @@ TEST(TimeboxTest, timeoutStartsAtEvaluateWithFrame) {
     frame->setRuntimeBounds(100, std::nullopt);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     EXPECT_EQ(expr.evaluate(nullptr, frame).get<int64_t>(), 2);
+}
+
+TEST(TimeboxTest, timeoutStartsAtEvaluateOfParsedExpression) {
+    Jsonata expr(defaultRegexEngine(), 100, std::nullopt);
+    auto ast = expr.parse("1 + 1");
+    auto env = expr.getEnvironment();
+    EXPECT_EQ(std::any_cast<int64_t>(expr.evaluate(ast, std::any{}, env)), 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(std::any_cast<int64_t>(expr.evaluate(ast, std::any{}, env)), 2);
+}
+
+TEST(TimeboxTest, depthResetsAfterErrorOfParsedExpression) {
+    Jsonata expr(defaultRegexEngine(), std::nullopt, 50);
+    const char* recursion =
+        "($f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(%d))";
+    char deep[128];
+    char shallow[128];
+    snprintf(deep, sizeof(deep), recursion, 1000);
+    snprintf(shallow, sizeof(shallow), recursion, 1);
+    auto deepAst = expr.parse(deep);
+    auto shallowAst = expr.parse(shallow);
+    auto env = expr.getEnvironment();
+    for (int i = 0; i < 3; i++) {
+        try {
+            expr.evaluate(deepAst, std::any{}, env);
+            FAIL() << "Expected JException D1011";
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), "D1011");
+        }
+    }
+    EXPECT_EQ(std::any_cast<int64_t>(expr.evaluate(shallowAst, std::any{}, env)),
+              1);
 }
 
 TEST(TimeboxTest, timeoutStillEnforced) {
@@ -104,14 +138,17 @@ TEST(TimeboxTest, concurrentEvaluationsDoNotShareDepth) {
             otherError = e.getError();
         }
     });
+    bool otherStarted;
     {
         std::unique_lock<std::mutex> lock(mutex);
-        ASSERT_TRUE(cv.wait_for(lock, std::chrono::seconds(5),
-                                [&] { return started; }));
+        otherStarted = cv.wait_for(lock, std::chrono::seconds(5),
+                                   [&] { return started; });
     }
+    // not fatal: the other thread must be released and joined either way
+    EXPECT_TRUE(otherStarted);
     // the other thread is paused partway down its recursion; this
     // evaluation must not count that thread's depth against its own limit
-    std::string error = errorOf(expr, {{"n", 10}});
+    std::string error = otherStarted ? errorOf(expr, {{"n", 10}}) : "";
     {
         std::lock_guard<std::mutex> lock(mutex);
         released = true;

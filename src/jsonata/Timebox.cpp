@@ -28,7 +28,9 @@ namespace jsonata {
 
 namespace {
 // State of the evaluation in progress on this thread, per timebox. An entry
-// exists only while an evaluation is in progress (see Timebox::start/restore).
+// exists only while a top-level evaluation is in progress (see Timebox::Scope),
+// so a Timebox never needs to remove its own; it must not touch this map on
+// destruction anyway, since a static Jsonata may outlive it at exit.
 thread_local std::unordered_map<const Timebox*, Timebox::State> states;
 }  // namespace
 
@@ -39,8 +41,6 @@ Timebox::Timebox(Frame& expr, std::optional<int64_t> timeout,
     : timeout_(timeout), maxDepth_(maxDepth) {
     initialize(expr);
 }
-
-Timebox::~Timebox() { states.erase(this); }
 
 Timebox::State& Timebox::state() { return states[this]; }
 

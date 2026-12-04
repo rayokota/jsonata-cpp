@@ -86,8 +86,6 @@ class Timebox {
     Timebox(Frame& expr, std::optional<int64_t> timeout,
             std::optional<int64_t> maxDepth);
 
-    ~Timebox();
-
     // Getters
     std::optional<int64_t> getTimeout() const { return timeout_; }
     std::optional<int64_t> getMaxDepth() const { return maxDepth_; }

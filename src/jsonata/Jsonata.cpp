@@ -201,6 +201,24 @@ class SequenceScope {
     bool previousActive_;
 };
 
+// Makes an instance the thread's current one while it is alive, then restores
+// the previous one
+class CurrentInstanceScope {
+  public:
+    explicit CurrentInstanceScope(Jsonata* instance)
+        : previous_(Jsonata::currentInstance_) {
+        Jsonata::currentInstance_ = instance;
+    }
+
+    ~CurrentInstanceScope() { Jsonata::currentInstance_ = previous_; }
+
+    CurrentInstanceScope(const CurrentInstanceScope&) = delete;
+    CurrentInstanceScope& operator=(const CurrentInstanceScope&) = delete;
+
+  private:
+    Jsonata* previous_;
+};
+
 // Covers one top-level evaluate() call. While it is alive, frames created by
 // createEvaluationFrame() are recorded and sequences are limited to the
 // evaluated expression's max sequence length; when it is destroyed, by a
@@ -314,18 +332,35 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
     // thread
     if (!sequenceScopeActive) {
         // A top-level evaluation of a parsed expression (e.g. from parse())
-        // applies this instance's max sequence length, while a nested one
-        // (recursive, or from $eval) keeps that of the enclosing evaluation
+        // applies this instance's max sequence length and starts the timeout
+        // clock and the depth count of any runtime bounds, while a nested one
+        // (recursive, or from $eval) keeps those of the enclosing evaluation
         SequenceScope scope(sequence_);
+        Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
+                                                : nullptr);
         // It also evaluates as this instance, like the JSON overloads, rather
         // than whichever instance was constructed last on this thread (which
         // may since have been destroyed), and restores the previous one after
-        struct CurrentInstanceScope {
-            Jsonata* previous;
-            ~CurrentInstanceScope() { currentInstance_ = previous; }
-        } instanceScope{currentInstance_};
-        currentInstance_ = this;
+        CurrentInstanceScope instanceScope(this);
         return getPerThreadInstance()->_evaluate(expr, input, environment);
+    }
+    // A nested call (e.g. from a native function) is an evaluation of its own:
+    // it starts its runtime bounds afresh and restores those of the enclosing
+    // evaluation afterwards, even if they are the same bounds. The evaluator's
+    // own recursion and $eval, which share the enclosing state, go through
+    // evaluateInternal() instead.
+    Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
+                                            : nullptr);
+    return getPerThreadInstance()->_evaluate(expr, input, environment);
+}
+
+std::any Jsonata::evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
+                                   const std::any& input,
+                                   std::shared_ptr<Frame> environment) {
+    if (!sequenceScopeActive) {
+        // No evaluation in progress (e.g. apply() of a function obtained from
+        // an earlier evaluation): evaluate as a top-level call
+        return evaluate(expr, input, environment);
     }
     return getPerThreadInstance()->_evaluate(expr, input, environment);
 }
@@ -551,18 +586,18 @@ std::any Jsonata::evaluateBinary(std::shared_ptr<Parser::Symbol> expr,
                          "Binary expression missing operands");
     }
 
-    auto lhs = evaluate(expr->lhs, input, environment);
+    auto lhs = evaluateInternal(expr->lhs, input, environment);
     std::string op = std::any_cast<std::string>(expr->value);
 
     // Short-circuit evaluation for logical operators
     if (op == "and" || op == "or") {
         auto rhsEvaluator = [this, expr, input, environment]() -> std::any {
-            return this->evaluate(expr->rhs, input, environment);
+            return this->evaluateInternal(expr->rhs, input, environment);
         };
         return evaluateBooleanExpression(lhs, rhsEvaluator, op);
     }
 
-    auto rhs = evaluate(expr->rhs, input, environment);
+    auto rhs = evaluateInternal(expr->rhs, input, environment);
 
     if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
         return evaluateNumericExpression(lhs, rhs, op);
@@ -611,7 +646,7 @@ std::any Jsonata::evaluateUnary(std::shared_ptr<Parser::Symbol> expr,
             // Note: Java sets isParallelCall flag here, but C++ Frame doesn't
             // have this field yet environment->isParallelCall = (idx > 0);
 
-            auto value = evaluate(item, input, environment);
+            auto value = evaluateInternal(item, input, environment);
 
             // Java reference (line 653): if (value!=null) - only add non-null
             // values
@@ -678,7 +713,7 @@ std::any Jsonata::evaluateUnary(std::shared_ptr<Parser::Symbol> expr,
 
         if (exprValue == "-") {
             // Unary minus - match Java evaluateUnary lines 630-644
-            auto result = evaluate(expr->expression, input, environment);
+            auto result = evaluateInternal(expr->expression, input, environment);
 
             if (!result.has_value()) {
                 // Java: if (result==null) result = null;
@@ -697,7 +732,7 @@ std::any Jsonata::evaluateUnary(std::shared_ptr<Parser::Symbol> expr,
             }
         } else if (exprValue == "!") {
             // Boolean negation - simple implementation
-            auto operand = evaluate(expr->expression, input, environment);
+            auto operand = evaluateInternal(expr->expression, input, environment);
             if (operand.type() == typeid(bool)) {
                 return !std::any_cast<bool>(operand);
             } else if (!operand.has_value()) {
@@ -734,7 +769,7 @@ std::any Jsonata::evaluateFunctionWithContext(
         throw JException("T0410", expr->position, "Missing function procedure");
     }
 
-    auto proc = evaluate(expr->procedure, input, environment);
+    auto proc = evaluateInternal(expr->procedure, input, environment);
 
     // Get procedure name for error reporting
     std::any procName;
@@ -778,7 +813,7 @@ std::any Jsonata::evaluateFunctionWithContext(
 
     // Then add the regular arguments
     for (const auto& arg : expr->arguments) {
-        auto argValue = evaluate(arg, input, environment);
+        auto argValue = evaluateInternal(arg, input, environment);
         evaluatedArgs.push_back(argValue);
     }
 
@@ -1013,7 +1048,7 @@ std::any Jsonata::evaluatePath(std::shared_ptr<Parser::Symbol> expr,
             // Java reference lines 271-273: if the first step is an explicit
             // array constructor, then just evaluate that (i.e. don't iterate
             // over a context array)
-            resultSequence = evaluate(step, inputSequence, environment);
+            resultSequence = evaluateInternal(step, inputSequence, environment);
         } else {
             // Java reference lines 275-279: handle tuple vs regular steps
             if (isTupleStream) {
@@ -1112,13 +1147,13 @@ std::any Jsonata::evaluateCondition(std::shared_ptr<Parser::Symbol> expr,
                                     const std::any& input,
                                     std::shared_ptr<Frame> environment) {
     // Evaluate the condition
-    auto conditionResult = evaluate(expr->condition, input, environment);
+    auto conditionResult = evaluateInternal(expr->condition, input, environment);
 
     // Check if condition is truthy using boolize (matches Java reference)
     if (boolize(conditionResult)) {
-        return evaluate(expr->then_expr, input, environment);
+        return evaluateInternal(expr->then_expr, input, environment);
     } else if (expr->else_expr) {
-        return evaluate(expr->else_expr, input, environment);
+        return evaluateInternal(expr->else_expr, input, environment);
     }
 
     return std::any{};  // No else expression - return undefined
@@ -1585,7 +1620,7 @@ std::any Jsonata::evaluateApply(std::shared_ptr<Parser::Symbol> expr,
 
     // Java line 1516: var lhs = /* await */ evaluate(expr.lhs, input,
     // environment);
-    auto lhs = evaluate(expr->lhs, input, environment);
+    auto lhs = evaluateInternal(expr->lhs, input, environment);
 
     if (expr->rhs->type == "function") {
         // Java lines 1518-1521: this is a function invocation; invoke it with
@@ -1593,7 +1628,7 @@ std::any Jsonata::evaluateApply(std::shared_ptr<Parser::Symbol> expr,
         return evaluateFunctionWithContext(expr->rhs, input, environment, lhs);
     } else {
         // Java lines 1523-1544
-        auto func = evaluate(expr->rhs, input, environment);
+        auto func = evaluateInternal(expr->rhs, input, environment);
 
         if (!isFunctionLike(func) && !isFunctionLike(lhs)) {
             throw JException("T2006", expr->position, func);
@@ -1602,7 +1637,7 @@ std::any Jsonata::evaluateApply(std::shared_ptr<Parser::Symbol> expr,
         if (isFunctionLike(lhs)) {
             // Java lines 1534-1539: this is function chaining (func1 ~> func2)
             // λ($f, $g) { λ($x){ $g($f($x)) } }
-            auto chain = evaluate(getChainAST(), std::any{}, environment);
+            auto chain = evaluateInternal(getChainAST(), std::any{}, environment);
             Utils::JList args = {lhs, func};
             return apply(chain, args, std::any{}, environment);
         } else {
@@ -1617,8 +1652,8 @@ std::any Jsonata::evaluateRange(std::shared_ptr<Parser::Symbol> expr,
                                 const std::any& input,
                                 std::shared_ptr<Frame> environment) {
     // Range operator: start..end
-    auto startResult = evaluate(expr->lhs, input, environment);
-    auto endResult = evaluate(expr->rhs, input, environment);
+    auto startResult = evaluateInternal(expr->lhs, input, environment);
+    auto endResult = evaluateInternal(expr->rhs, input, environment);
 
     // Check left side operand type (following Java pattern)
     int64_t start = Utils::toLong(startResult);
@@ -1643,7 +1678,7 @@ std::any Jsonata::evaluateBind(std::shared_ptr<Parser::Symbol> expr,
                                const std::any& input,
                                std::shared_ptr<Frame> environment) {
     // Variable binding: $var := value
-    auto value = evaluate(expr->rhs, input, environment);
+    auto value = evaluateInternal(expr->rhs, input, environment);
 
     // Get variable name from lhs
     std::string varName;
@@ -1755,7 +1790,7 @@ std::any Jsonata::evaluateSort(std::shared_ptr<Parser::Symbol> expr,
 
             // Java line 1331: Object aa = /* await */ evaluate(term.expression,
             // context, env); Use _evaluate to avoid circular evaluation
-            std::any aa = evaluate(term->expression, contextA, envA);
+            std::any aa = evaluateInternal(term->expression, contextA, envA);
 
             // Evaluate sort term in context of 'b'
             std::any contextB = b;
@@ -1780,7 +1815,7 @@ std::any Jsonata::evaluateSort(std::shared_ptr<Parser::Symbol> expr,
 
             // Java line 1340: Object bb = /* await */ evaluate(term.expression,
             // context, env); Use _evaluate to avoid circular evaluation
-            std::any bb = evaluate(term->expression, contextB, envB);
+            std::any bb = evaluateInternal(term->expression, contextB, envB);
 
             // Type checking and comparison (following Java logic exactly)
 
@@ -1949,7 +1984,7 @@ std::any Jsonata::evaluateTransform(std::shared_ptr<Parser::Symbol> expr,
 
         // Java lines 1434-1487: pattern matching and transformation
         auto _matches =
-            instance->evaluate(transformExpr->pattern, result, environment);
+            instance->evaluateInternal(transformExpr->pattern, result, environment);
 
         if (_matches.has_value()) {
             Utils::JList matches;
@@ -1965,7 +2000,7 @@ std::any Jsonata::evaluateTransform(std::shared_ptr<Parser::Symbol> expr,
             // Java lines 1440-1486: for(var ii = 0; ii < matches.size(); ii++)
             for (auto& match : matches) {
                 // evaluate the update value for each match (Java line 1443)
-                auto update = instance->evaluate(transformExpr->update, match,
+                auto update = instance->evaluateInternal(transformExpr->update, match,
                                                  environment);
 
                 // Java lines 1448-1460: update must be an object and merge it
@@ -1997,7 +2032,7 @@ std::any Jsonata::evaluateTransform(std::shared_ptr<Parser::Symbol> expr,
 
                 // Java lines 1463-1484: delete, if specified
                 if (transformExpr->delete_) {
-                    auto deletions = instance->evaluate(transformExpr->delete_,
+                    auto deletions = instance->evaluateInternal(transformExpr->delete_,
                                                         match, environment);
                     if (deletions.has_value()) {
                         // Java implementation handles array of strings -
@@ -2135,7 +2170,7 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
             }
 
             // Java: var res = /* await */ evaluate(predicate, context, env);
-            auto res = evaluate(predicate, context, env);
+            auto res = evaluateInternal(predicate, context, env);
 
             // Java reference lines 521-523: Handle numeric results as sequences
             if (Utils::isNumeric(res)) {
@@ -2187,7 +2222,7 @@ std::any Jsonata::evaluateBlock(std::shared_ptr<Parser::Symbol> expr,
     // invoke each expression in turn
     // only return the result of the last one
     for (const auto& ex : expr->expressions) {
-        result = evaluate(ex, input, frame);
+        result = evaluateInternal(ex, input, frame);
     }
 
     return result;
@@ -2668,7 +2703,15 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         for (const auto& [key, value] : bindings->getBindings()) {
             exec_env->bind(key, value);
         }
+        // and the runtime bounds that go with the callbacks copied above, so
+        // that an evaluation nested in this one (whose frames descend from
+        // exec_env) finds them too
+        exec_env->shareRuntimeBounds(*bindings);
     }
+
+    // Start the timeout clock and the depth count for this evaluation, and
+    // restore those of any enclosing evaluation that shares the same bounds.
+    Timebox::Scope timeboxScope(Timebox::find(*exec_env));
 
     // TODO: capture timestamp for $now() and $millis() functions
     // timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2701,7 +2744,7 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         // Set thread-local input/environment for this evaluation
         tls_input_ = processedInput;
         tls_environment_ = exec_env;
-        result = evaluate(expression_, processedInput, exec_env);
+        result = evaluateInternal(expression_, processedInput, exec_env);
         result = Utils::convertNulls(result);
         // Convert result back to nlohmann::ordered_json
         return anyToOrderedJson(result);
@@ -2744,7 +2787,15 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
         for (const auto& [key, value] : bindings->getBindings()) {
             exec_env->bind(key, value);
         }
+        // and the runtime bounds that go with the callbacks copied above, so
+        // that an evaluation nested in this one (whose frames descend from
+        // exec_env) finds them too
+        exec_env->shareRuntimeBounds(*bindings);
     }
+
+    // Start the timeout clock and the depth count for this evaluation, and
+    // restore those of any enclosing evaluation that shares the same bounds.
+    Timebox::Scope timeboxScope(Timebox::find(*exec_env));
 
     std::any processedInput = anyInput;
     if (anyInput.has_value() && Utils::isArray(anyInput) &&
@@ -2764,7 +2815,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
     try {
         tls_input_ = processedInput;
         tls_environment_ = exec_env;
-        result = evaluate(expression_, processedInput, exec_env);
+        result = evaluateInternal(expression_, processedInput, exec_env);
         result = Utils::convertNulls(result);
         // Convert result to nlohmann::json
         return anyToJson(result);
@@ -2786,6 +2837,32 @@ std::any Jsonata::apply(const std::any& proc, const Utils::JList& args,
                         const std::any& input,
                         std::shared_ptr<Frame> environment) {
     // Java reference implementation: Jsonata.java lines 1674-1695
+
+    // A standalone call (no evaluation in progress, e.g. host code applying a
+    // function obtained from an earlier evaluation) is an evaluation of its
+    // own: hold this instance's max sequence length, the runtime bounds of
+    // the function's environment and this instance as the current one for the
+    // whole application, including the tail-call trampoline below, so that a
+    // tail-recursive function cannot restart its timeout on every iteration
+    std::optional<SequenceScope> sequenceScope;
+    std::optional<Timebox::Scope> timeboxScope;
+    std::optional<CurrentInstanceScope> instanceScope;
+    if (!sequenceScopeActive) {
+        sequenceScope.emplace(sequence_);
+        std::shared_ptr<Frame> procEnv = environment;
+        if (proc.type() == typeid(std::shared_ptr<Parser::Symbol>)) {
+            const auto& symbol =
+                std::any_cast<const std::shared_ptr<Parser::Symbol>&>(proc);
+            if (symbol &&
+                symbol->environment.type() == typeid(std::shared_ptr<Frame>)) {
+                procEnv = std::any_cast<std::shared_ptr<Frame>>(
+                    symbol->environment);
+            }
+        }
+        timeboxScope.emplace(procEnv ? Timebox::find(*procEnv) : nullptr);
+        instanceScope.emplace(this);
+    }
+
     applyCount++;
     auto result = applyInner(proc, args, input, environment);
 
@@ -2819,7 +2896,7 @@ std::any Jsonata::apply(const std::any& proc, const Utils::JList& args,
                     envFrame = environment;  // fallback
                 }
 
-                auto next = instance->evaluate(symbolResult->body->procedure,
+                auto next = instance->evaluateInternal(symbolResult->body->procedure,
                                                symbolInput, envFrame);
 
                 // Java lines 1681-1686: handle variable references
@@ -2840,7 +2917,7 @@ std::any Jsonata::apply(const std::any& proc, const Utils::JList& args,
                 Utils::JList evaluatedArgs;
                 for (const auto& arg : symbolResult->body->arguments) {
                     evaluatedArgs.push_back(
-                        instance->evaluate(arg, symbolInput, envFrame));
+                        instance->evaluateInternal(arg, symbolInput, envFrame));
                 }
 
                 // Java line 1692: result = /* await */ applyInner(next,
@@ -3095,7 +3172,7 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                     throw JException("No current Jsonata instance available");
                 }
                 auto _matches =
-                    instance->evaluate(pattern, result, environment);
+                    instance->evaluateInternal(pattern, result, environment);
 
                 if (_matches.has_value()) {
                     // Convert to array if not already array
@@ -3290,7 +3367,7 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                         auto match = matches[i];
                         // Evaluate update in the context of the match
                         auto updateValue =
-                            instance->evaluate(update, match, environment);
+                            instance->evaluateInternal(update, match, environment);
                         if (updateValue.has_value()) {
                             if (updateValue.type() !=
                                 typeid(nlohmann::ordered_map<std::string,
@@ -3323,7 +3400,7 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                         }
 
                         if (delete_expr) {
-                            auto deletions = instance->evaluate(
+                            auto deletions = instance->evaluateInternal(
                                 delete_expr, match, environment);
                             if (deletions.has_value()) {
                                 auto val = deletions;
@@ -3406,7 +3483,7 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
             if (!instance) {
                 throw JException("No current Jsonata instance available");
             }
-            auto result = instance->evaluate(symbol->body, inputValue, env);
+            auto result = instance->evaluateInternal(symbol->body, inputValue, env);
             return result;
         }
 
@@ -3512,7 +3589,7 @@ std::any Jsonata::evaluateStep(std::shared_ptr<Parser::Symbol> expr,
     // Java reference lines 350-362: evaluate expression for each item
     Utils::JList result = Utils::createSequence();
     for (const auto& item : inputSequence) {
-        auto res = evaluate(expr, item, environment);
+        auto res = evaluateInternal(expr, item, environment);
 
         // Apply stages (predicates) - Java lines 354-358
         if (!expr->stages.empty()) {
@@ -3660,7 +3737,7 @@ std::any Jsonata::evaluateTupleStep(
         auto atIt = binding.find("@");
         if (atIt == binding.end()) continue;
 
-        auto res = evaluate(expr, atIt->second, stepEnv);
+        auto res = evaluateInternal(expr, atIt->second, stepEnv);
 
         if (res.has_value()) {
             // Convert res to vector if not already
@@ -3807,7 +3884,7 @@ std::any Jsonata::evaluateGroupExpression(std::shared_ptr<Parser::Symbol> expr,
                 keyContext =
                     (atIt != itemMap.end()) ? atIt->second : std::any{};
             }
-            auto key = evaluate(pair.first, keyContext, env);
+            auto key = evaluateInternal(pair.first, keyContext, env);
 
             // Java lines 1072-1079: key has to be a string - T1003 validation
             // Java: if (key!=null && !(key instanceof String)) throw
@@ -3882,7 +3959,7 @@ std::any Jsonata::evaluateGroupExpression(std::shared_ptr<Parser::Symbol> expr,
         // Java line 1120: Object res =
         // evaluate(expr.lhsObject.get(entry.exprIndex)[1], context, env);
         auto res =
-            evaluate(expr->lhsObject[entry.exprIndex].second, context, env);
+            evaluateInternal(expr->lhsObject[entry.exprIndex].second, context, env);
 
         // Java lines 1121-1122: if (res!=null) result.put(e.getKey(), res);
         if (res.has_value()) {
@@ -3932,14 +4009,14 @@ std::any Jsonata::evaluateApplyExpression(std::shared_ptr<Parser::Symbol> expr,
         return std::any{};
     }
 
-    auto lhs = evaluate(expr->lhs, input, environment);
+    auto lhs = evaluateInternal(expr->lhs, input, environment);
 
     if (expr->rhs->type == "function") {
         // This is a function invocation; invoke it with lhs expression as the
         // first argument
         return evaluateFunctionWithContext(expr->rhs, input, environment, lhs);
     } else {
-        auto func = evaluate(expr->rhs, input, environment);
+        auto func = evaluateInternal(expr->rhs, input, environment);
 
         if (!isFunctionLike(func) && !isFunctionLike(lhs)) {
             throw JException("T2006", expr->position, func);
@@ -3948,7 +4025,7 @@ std::any Jsonata::evaluateApplyExpression(std::shared_ptr<Parser::Symbol> expr,
         if (isFunctionLike(lhs)) {
             // This is function chaining (func1 ~> func2)
             // λ($f, $g) { λ($x){ $g($f($x)) } }
-            auto chain = evaluate(getChainAST(), std::any{}, environment);
+            auto chain = evaluateInternal(getChainAST(), std::any{}, environment);
             Utils::JList args = {lhs, func};
             return apply(chain, args, std::any{}, environment);
         } else {
@@ -3990,12 +4067,12 @@ std::any Jsonata::evaluatePartialApplication(
             evaluatedArgs.push_back(arg);
         } else {
             // Evaluate non-placeholder arguments (Java line 1830)
-            evaluatedArgs.push_back(evaluate(arg, input, environment));
+            evaluatedArgs.push_back(evaluateInternal(arg, input, environment));
         }
     }
 
     // Lookup the procedure (Java line 1834)
-    auto proc = evaluate(expr->procedure, input, environment);
+    auto proc = evaluateInternal(expr->procedure, input, environment);
 
     // Check if procedure exists and handle error cases (Java lines 1835-1841)
     if (!proc.has_value() && expr->procedure &&

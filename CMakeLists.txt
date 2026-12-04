@@ -125,6 +125,7 @@ if(JSONATA_BUILD_TESTS)
         test/StringTest.cpp
         test/TransformClosureTest.cpp
         test/ThreadTest.cpp
+        test/TimeboxTest.cpp
         test/TypesTest.cpp
     )
 

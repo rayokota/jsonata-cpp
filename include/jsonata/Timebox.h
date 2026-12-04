@@ -31,16 +31,45 @@ class Frame;
 /**
  * Configure max runtime / max recursion depth.
  * See Frame.setRuntimeBounds - usually not used directly
+ *
+ * The start time and the depth are tracked per evaluation: Jsonata::evaluate
+ * starts a new evaluation (see Timebox::Scope) when it begins and restores the
+ * enclosing one when it ends, so a reused expression measures each evaluation
+ * from its own start, and an evaluation that throws leaves no depth behind for
+ * the next one. The state is kept per thread, so concurrent evaluations of the
+ * same expression do not interfere with each other.
  */
 class Timebox {
   private:
     std::optional<int64_t> timeout_;   // timeout in milliseconds (unset: no limit)
     std::optional<int64_t> maxDepth_;  // max recursion depth (unset: no limit)
 
-    std::chrono::steady_clock::time_point startTime_;
-    int64_t depth_;
-
   public:
+    /**
+     * State of one evaluation
+     */
+    struct State {
+        std::chrono::steady_clock::time_point startTime =
+            std::chrono::steady_clock::now();
+        int64_t depth = 0;
+    };
+
+    /**
+     * Starts a new evaluation for the given timebox (if any) and restores the
+     * enclosing evaluation on destruction.
+     */
+    class Scope {
+      public:
+        explicit Scope(Timebox* timebox);
+        ~Scope();
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+      private:
+        Timebox* timebox_;
+        std::optional<State> prev_;
+    };
+
     /**
      * Protect the process from a runaway expression
      * i.e. Infinite loop (tail recursion), or excessive stack growth
@@ -57,20 +86,33 @@ class Timebox {
     Timebox(Frame& expr, std::optional<int64_t> timeout,
             std::optional<int64_t> maxDepth);
 
+    // Returns the runtime bounds set on the given frame or its nearest
+    // ancestor that has any, or nullptr
+    static Timebox* find(const Frame& env);
+
     // Getters
     std::optional<int64_t> getTimeout() const { return timeout_; }
     std::optional<int64_t> getMaxDepth() const { return maxDepth_; }
-    int64_t getCurrentDepth() const { return depth_; }
+    // Depth of the current evaluation on this thread
+    int64_t getCurrentDepth() const;
 
     // Runtime check method
-    void checkRunnaway();
+    void checkRunaway();
 
     // Callback handlers (called by Frame during evaluation)
     void onEvaluateEntry();
     void onEvaluateExit();
 
+    // Starts a new evaluation on this thread, returning the state of any
+    // enclosing evaluation to pass to restore()
+    std::optional<State> start();
+    // Ends an evaluation on this thread, restoring the state from start()
+    void restore(std::optional<State> prev);
+
   private:
     void initialize(Frame& expr);
+    // State of the current evaluation on this thread
+    State& state();
 };
 
 }  // namespace jsonata

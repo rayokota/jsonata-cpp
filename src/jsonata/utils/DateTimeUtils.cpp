@@ -38,6 +38,34 @@
 namespace jsonata {
 namespace utils {
 
+namespace {
+
+// Parses a signed UTC offset such as "-03:30", "+0530", "-05" or "+2" into
+// total minutes. The sign applies to the whole offset, so it also covers the
+// minutes (and hours that parse to zero, e.g. "-00:30").
+int64_t parseOffsetMinutes(const std::string& offset) {
+    const int64_t sign = (!offset.empty() && offset[0] == '-') ? -1 : 1;
+    const std::string digits =
+        (!offset.empty() && (offset[0] == '-' || offset[0] == '+'))
+            ? offset.substr(1)
+            : offset;
+    int64_t hours = 0;
+    int64_t minutes = 0;
+    const size_t colon = digits.find(':');
+    if (colon != std::string::npos) {
+        hours = std::stoi(digits.substr(0, colon));
+        minutes = std::stoi(digits.substr(colon + 1));
+    } else if (digits.length() <= 2) {
+        hours = std::stoi(digits);
+    } else {
+        hours = std::stoi(digits.substr(0, 2));
+        minutes = std::stoi(digits.substr(2));
+    }
+    return sign * (hours * 60 + minutes);
+}
+
+}  // namespace
+
 // Static data initialization
 const std::vector<std::string> DateTimeUtils::few = {
     "Zero",    "One",     "Two",       "Three",    "Four",
@@ -1316,18 +1344,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['f'] = 0;  // default milliseconds
 
             // Parse timezone offset (Java lines 1090-1108)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = 0, offsetMinutes = 0;
-            if (tzStr.find(':') != std::string::npos) {
-                offsetHours = std::stoi(tzStr.substr(0, tzStr.find(':')));
-                offsetMinutes = std::stoi(tzStr.substr(tzStr.find(':') + 1));
-            } else {
-                // Handle format like +0200
-                offsetHours = std::stoi(tzStr.substr(0, 3));
-                offsetMinutes = std::stoi(tzStr.substr(3));
-            }
-            components['Z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
+            components['Z'] = parseOffsetMinutes(match[7].str());
         } else {
             throw std::runtime_error("Timestamp does not match picture format");
         }
@@ -1346,18 +1363,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['f'] = 0;  // default milliseconds
 
             // Parse timezone offset after "GMT" (Java lines 1091-1108)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = 0, offsetMinutes = 0;
-            if (tzStr.find(':') != std::string::npos) {
-                offsetHours = std::stoi(tzStr.substr(0, tzStr.find(':')));
-                offsetMinutes = std::stoi(tzStr.substr(tzStr.find(':') + 1));
-            } else {
-                // Handle format like -5 or -05
-                offsetHours = std::stoi(tzStr);
-                offsetMinutes = 0;
-            }
-            components['z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
+            components['z'] = parseOffsetMinutes(match[7].str());
         } else {
             throw std::runtime_error("Timestamp does not match picture format");
         }
@@ -1376,9 +1382,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['f'] = 0;  // default milliseconds
 
             // Parse timezone offset after "GMT" - simple format like -5
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = std::stoi(tzStr);
-            components['z'] = offsetHours * 60;  // Store as total minutes
+            components['z'] = parseOffsetMinutes(match[7].str());
         } else {
             throw std::runtime_error("Timestamp does not match picture format");
         }
@@ -1397,11 +1401,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['f'] = 0;  // default milliseconds
 
             // Parse compact timezone offset (Java lines 1100-1105)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = std::stoi(tzStr.substr(0, 3));
-            int64_t offsetMinutes = std::stoi(tzStr.substr(3));
-            components['Z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
+            components['Z'] = parseOffsetMinutes(match[7].str());
         } else {
             throw std::runtime_error("Timestamp does not match picture format");
         }
@@ -1419,6 +1419,11 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['m'] = std::stoi(match[5].str());
             components['s'] = std::stoi(match[6].str());
             components['f'] = match[7].matched ? std::stoi(match[7].str()) : 0;
+            if (match[8].matched) {
+                // Numeric offset: apply the sign to hours and minutes alike
+                components['Z'] = parseOffsetMinutes(match[8].str() +
+                                                     match[9].str());
+            }
         } else {
             throw std::runtime_error("Unsupported picture format or timestamp");
         }

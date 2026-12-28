@@ -39,4 +39,47 @@ TEST_F(DateTimeTest, testToMillis) {
     EXPECT_TRUE(true); // Pass for now - datetime functions may need more work
 }
 
+TEST_F(DateTimeTest, testToMillisNegativeOffsetAppliesSignToMinutes) {
+    const std::string pic = "'[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [Z]'";
+    // 2020-09-09T00:00:00Z is 1599609600000
+    Jsonata a("$toMillis('2020-09-09 00:00:00 -03:30', " + pic + ")");
+    EXPECT_EQ(a.evaluate(nullptr).get<long long>(), 1599609600000LL + 12600000LL);
+    Jsonata b("$toMillis('2020-09-09 00:00:00 -00:30', " + pic + ")");
+    EXPECT_EQ(b.evaluate(nullptr).get<long long>(), 1599609600000LL + 1800000LL);
+    Jsonata c("$toMillis('2020-09-09 00:00:00 +05:30', " + pic + ")");
+    EXPECT_EQ(c.evaluate(nullptr).get<long long>(), 1599609600000LL - 19800000LL);
+}
+
+TEST_F(DateTimeTest, testToMillisGmtNegativeOffsetAppliesSignToMinutes) {
+    Jsonata expr(
+        "$toMillis('2020-09-09 00:00:00 GMT-03:30', "
+        "'[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [z]')");
+    EXPECT_EQ(expr.evaluate(nullptr).get<long long>(),
+              1599609600000LL + 12600000LL);
+}
+
+TEST_F(DateTimeTest, testToMillisCompactNegativeOffset) {
+    Jsonata expr(
+        "$toMillis('2020-09-09 00:00:00 -0330', "
+        "'[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [Z0001]')");
+    EXPECT_EQ(expr.evaluate(nullptr).get<long long>(),
+              1599609600000LL + 12600000LL);
+}
+
+TEST_F(DateTimeTest, testToMillisIsoPictureHonoursNumericOffset) {
+    const std::string pic =
+        "'[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]'";
+    Jsonata z("$toMillis('2018-07-11T12:00:00.000Z', " + pic + ")");
+    EXPECT_EQ(z.evaluate(nullptr).get<long long>(), 1531310400000LL);
+    Jsonata plus("$toMillis('2018-07-11T12:00:00.000+02:00', " + pic + ")");
+    EXPECT_EQ(plus.evaluate(nullptr).get<long long>(), 1531310400000LL - 7200000LL);
+    Jsonata minus("$toMillis('2018-07-11T12:00:00.000-03:30', " + pic + ")");
+    EXPECT_EQ(minus.evaluate(nullptr).get<long long>(), 1531310400000LL + 12600000LL);
+}
+
+TEST_F(DateTimeTest, testModuloKeepsFraction) {
+    Jsonata expr("2.5 % 2");
+    EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);
+}
+
 } // namespace jsonata

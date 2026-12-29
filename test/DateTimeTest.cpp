@@ -224,6 +224,28 @@ TEST_F(DateTimeTest, testFromMillisWeekComponents) {
     }
 }
 
+TEST_F(DateTimeTest, testToMillisBefore1900) {
+    const std::string pic =
+        "'[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]'";
+    const std::vector<std::pair<std::string, long long>> cases = {
+        {"1899-12-31T23:59:59.500Z", -2208988800500LL},
+        {"1893-06-27T00:00:00.000Z", -2414534400000LL},
+        {"1600-02-29T12:00:00.000Z", -11670955200000LL},
+        {"0001-01-01T00:00:00.000Z", -62135596800000LL}};
+    for (const auto& c : cases) {
+        Jsonata plain("$toMillis('" + c.first + "')");
+        EXPECT_EQ(plain.evaluate(nullptr).get<long long>(), c.second)
+            << c.first;
+        Jsonata picture("$toMillis('" + c.first + "', " + pic + ")");
+        EXPECT_EQ(picture.evaluate(nullptr).get<long long>(), c.second)
+            << c.first;
+    }
+    Jsonata date("$toMillis('1893-06-27')");
+    EXPECT_EQ(date.evaluate(nullptr).get<long long>(), -2414534400000LL);
+    Jsonata year("$toMillis('1893')");
+    EXPECT_EQ(year.evaluate(nullptr).get<long long>(), -2429827200000LL);
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

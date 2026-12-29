@@ -1513,14 +1513,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
     tm.tm_sec = components['s'];
 
     // Convert to UTC milliseconds (Java line 1048)
-    // Guard against platforms where timegm cannot represent dates before 1900
-    // and returns -1. That is also the valid result for 1969-12-31T23:59:59, so
-    // check tm_wday too, which is only filled in on success.
-    tm.tm_wday = -1;
     std::time_t time = timegm_utc(&tm);
-    if (time == static_cast<std::time_t>(-1) && tm.tm_wday == -1) {
-        throw JException("D3110", 0, timestamp);
-    }
     int64_t millis = static_cast<int64_t>(time) * 1000 + components['f'];
 
     // Apply timezone adjustments (Java lines 1049-1053)

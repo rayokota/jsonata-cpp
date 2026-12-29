@@ -260,6 +260,33 @@ TEST_F(DateTimeTest, testToMillisDayOfYearInWords) {
     }
 }
 
+TEST_F(DateTimeTest, testFromMillisTimezoneIgnoresOrdinal) {
+    Jsonata minutes("$fromMillis(0, '[Z01:01o]', '+0530')");
+    EXPECT_EQ(minutes.evaluate(nullptr).get<std::string>(), "+05:30");
+    Jsonata hours("$fromMillis(0, '[z01o]', '-0500')");
+    EXPECT_EQ(hours.evaluate(nullptr).get<std::string>(), "GMT-05");
+}
+
+TEST_F(DateTimeTest, testToMillisWithoutMonthOrDay) {
+    const std::vector<std::pair<std::string, long long>> cases = {
+        {"2020-02", 1580515200000LL},
+        {"2020-12", 1606780800000LL},
+        {"1893-02", -2427148800000LL},
+        {"2020-02T10:00:00Z", 1580551200000LL},
+        {"2020-02T10:00:00+05:30", 1580531400000LL},
+        {"2020T10:00:00.250Z", 1577872800250LL}};
+    for (const auto& c : cases) {
+        Jsonata expr("$toMillis('" + c.first + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), c.second)
+            << c.first;
+    }
+    for (const std::string bad : {"2020-2", "2020-", "2020-02-", "2020-02T",
+                                  "2020-13", "2020-00", "2020-02x"}) {
+        Jsonata expr("$toMillis('" + bad + "')");
+        EXPECT_THROW(expr.evaluate(nullptr), JException) << bad;
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

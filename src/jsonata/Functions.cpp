@@ -4708,9 +4708,21 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             }
         }
 
+        // A missing month or day defaults to 01: 2020-02 or 2020T10:00:00Z
+        std::string completeTimestamp = timestamp;
+        static const std::regex partialDateRegex(R"((\d{4})(-\d{2})?(?=T|$))");
+        std::smatch partialDate;
+        if (std::regex_search(timestamp, partialDate, partialDateRegex,
+                              std::regex_constants::match_continuous)) {
+            completeTimestamp =
+                partialDate[1].str() +
+                (partialDate[2].matched ? partialDate[2].str() : "-01") +
+                "-01" + partialDate.suffix().str();
+        }
+
         try {
             // Try ISO 8601 parsing (Java line 2224-2229)
-            std::string processedTimestamp = timestamp;
+            std::string processedTimestamp = completeTimestamp;
 
             // Handle timezone format adjustment (Java line 2225-2228)
             size_t len = processedTimestamp.length();
@@ -4785,9 +4797,10 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             // Try date only format (Java line 2233-2234): LocalDate.parse with
             // yyyy-MM-dd
             std::tm tm = {};
-            std::istringstream ss(timestamp);
+            std::istringstream ss(completeTimestamp);
             ss >> std::get_time(&tm, "%Y-%m-%d");
-            if (!ss.fail()) {
+            // get_time can succeed at the end of the input without a day
+            if (!ss.fail() && tm.tm_mday != 0) {
                 // Ensure we only parsed exactly the date format with no extra
                 // characters
                 std::string remaining;
@@ -4809,7 +4822,7 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             std::tm tm = {};
             std::istringstream ss(timestamp);
             ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
-            if (!ss.fail()) {
+            if (!ss.fail() && tm.tm_mday != 0) {
                 // Ensure we only parsed exactly the ISO format with no extra
                 // characters
                 std::string remaining;

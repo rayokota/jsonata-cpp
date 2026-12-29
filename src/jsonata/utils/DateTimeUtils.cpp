@@ -1700,7 +1700,6 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 }
                 def.integerFormat = analyseIntegerPicture(
                     def.presentation1.empty() ? "01:01" : def.presentation1);
-                def.integerFormat.ordinal = def.ordinal;
             }
 
             format.parts.push_back(def);

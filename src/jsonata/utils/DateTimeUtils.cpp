@@ -1309,9 +1309,12 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
                 // Convert day of year to month/day
                 std::tm tm = {};
                 tm.tm_year = year - 1900;
-                tm.tm_yday = dayOfYear - 1;  // tm_yday is 0-based
+                tm.tm_mon = 0;  // January (0-based)
+                tm.tm_mday = dayOfYear;
 
-                timegm_utc(&tm);  // This will set tm_mon and tm_mday correctly
+                // This normalizes the date and sets tm_mon and tm_mday. It
+                // ignores tm_yday on input.
+                timegm_utc(&tm);
 
                 components['Y'] = year;
                 components['M'] = tm.tm_mon + 1;

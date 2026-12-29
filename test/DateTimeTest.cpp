@@ -246,6 +246,20 @@ TEST_F(DateTimeTest, testToMillisBefore1900) {
     EXPECT_EQ(year.evaluate(nullptr).get<long long>(), -2429827200000LL);
 }
 
+TEST_F(DateTimeTest, testToMillisDayOfYearInWords) {
+    const std::vector<std::pair<std::string, long long>> cases = {
+        {"first day of 2018", 1514764800000LL},
+        {"one hundredth day of 2018", 1523318400000LL},
+        {"three hundred and sixty-fifth day of 2018", 1546214400000LL},
+        {"sixtieth day of 2020", 1582934400000LL},  // 29 February
+        {"three hundred and sixty-sixth day of 2020", 1609372800000LL}};
+    for (const auto& c : cases) {
+        Jsonata expr("$toMillis('" + c.first + "', '[dwo] day of [Y]')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), c.second)
+            << c.first;
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

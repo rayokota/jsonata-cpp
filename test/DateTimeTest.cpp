@@ -77,6 +77,20 @@ TEST_F(DateTimeTest, testToMillisIsoPictureHonoursNumericOffset) {
     EXPECT_EQ(minus.evaluate(nullptr).get<long long>(), 1531310400000LL + 12600000LL);
 }
 
+TEST_F(DateTimeTest, testToMillisWithoutPictureHonoursOffset) {
+    // 2004-07-01T00:00:00Z is 1088640000000
+    Jsonata a("$toMillis('2004-07-01T05:30:00.001+05:30')");
+    EXPECT_EQ(a.evaluate(nullptr).get<long long>(), 1088640000001LL);
+    Jsonata b("$toMillis('2004-06-30T20:30:00-03:30')");
+    EXPECT_EQ(b.evaluate(nullptr).get<long long>(), 1088640000000LL);
+    Jsonata c("$toMillis('2004-07-01T00:00:00.001Z')");
+    EXPECT_EQ(c.evaluate(nullptr).get<long long>(), 1088640000001LL);
+    Jsonata d("$toMillis('2004-07-01T05:30:00+0530')");
+    EXPECT_EQ(d.evaluate(nullptr).get<long long>(), 1088640000000LL);
+    Jsonata e("$toMillis('2004-07-01T00:00:00.001')");
+    EXPECT_EQ(e.evaluate(nullptr).get<long long>(), 1088640000001LL);
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

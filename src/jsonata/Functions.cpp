@@ -4736,6 +4736,7 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             // Only try strict ISO 8601 formats
             bool parsed = false;
             int64_t milliseconds = 0;
+            int64_t offsetMinutes = 0;
 
             // Try full ISO format with T: YYYY-MM-DDTHH:MM:SS[.sss][Z|±HH:MM]
             if (processedTimestamp.find('T') != std::string::npos) {
@@ -4775,11 +4776,21 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
                 ss2 >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
                 if (!ss2.fail()) {
                     parsed = true;
+                    // Whatever follows the seconds is the UTC offset: "Z" or
+                    // a signed +HH:MM / -HH:MM
+                    std::string rest;
+                    std::getline(ss2, rest);
+                    if (rest.length() > 1 &&
+                        (rest[0] == '+' || rest[0] == '-')) {
+                        offsetMinutes =
+                            utils::DateTimeUtils::parseOffsetMinutes(rest);
+                    }
                 }
             }
 
             if (parsed) {
-                return timegm_utc(&tm) * 1000L + milliseconds;
+                return timegm_utc(&tm) * 1000L + milliseconds -
+                       offsetMinutes * 60 * 1000L;
             }
 
         } catch (...) {

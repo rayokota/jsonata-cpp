@@ -77,6 +77,10 @@ class DateTimeUtils {
     static int64_t parseDateTime(const std::string& timestamp,
                               const std::string& picture);
 
+    // Parses a signed UTC offset such as "-03:30", "+0530", "-05" or "+2" into
+    // total minutes. The sign applies to the whole offset.
+    static int64_t parseOffsetMinutes(const std::string& offset);
+
     // Month name helpers
     static int64_t monthNameToNumber(const std::string& monthName);
     static int64_t abbreviatedMonthNameToNumber(const std::string& monthName);

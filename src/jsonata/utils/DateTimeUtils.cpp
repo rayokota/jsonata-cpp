@@ -38,34 +38,6 @@
 namespace jsonata {
 namespace utils {
 
-namespace {
-
-// Parses a signed UTC offset such as "-03:30", "+0530", "-05" or "+2" into
-// total minutes. The sign applies to the whole offset, so it also covers the
-// minutes (and hours that parse to zero, e.g. "-00:30").
-int64_t parseOffsetMinutes(const std::string& offset) {
-    const int64_t sign = (!offset.empty() && offset[0] == '-') ? -1 : 1;
-    const std::string digits =
-        (!offset.empty() && (offset[0] == '-' || offset[0] == '+'))
-            ? offset.substr(1)
-            : offset;
-    int64_t hours = 0;
-    int64_t minutes = 0;
-    const size_t colon = digits.find(':');
-    if (colon != std::string::npos) {
-        hours = std::stoi(digits.substr(0, colon));
-        minutes = std::stoi(digits.substr(colon + 1));
-    } else if (digits.length() <= 2) {
-        hours = std::stoi(digits);
-    } else {
-        hours = std::stoi(digits.substr(0, 2));
-        minutes = std::stoi(digits.substr(2));
-    }
-    return sign * (hours * 60 + minutes);
-}
-
-}  // namespace
-
 // Static data initialization
 const std::vector<std::string> DateTimeUtils::few = {
     "Zero",    "One",     "Two",       "Three",    "Four",
@@ -802,6 +774,30 @@ int64_t DateTimeUtils::abbreviatedMonthNameToNumber(const std::string& monthName
         throw std::runtime_error("Unknown abbreviated month name: " +
                                  monthName);
     }
+}
+
+// Parses a signed UTC offset such as "-03:30", "+0530", "-05" or "+2" into
+// total minutes. The sign applies to the whole offset, so it also covers the
+// minutes (and hours that parse to zero, e.g. "-00:30").
+int64_t DateTimeUtils::parseOffsetMinutes(const std::string& offset) {
+    const int64_t sign = (!offset.empty() && offset[0] == '-') ? -1 : 1;
+    const std::string digits =
+        (!offset.empty() && (offset[0] == '-' || offset[0] == '+'))
+            ? offset.substr(1)
+            : offset;
+    int64_t hours = 0;
+    int64_t minutes = 0;
+    const size_t colon = digits.find(':');
+    if (colon != std::string::npos) {
+        hours = std::stoi(digits.substr(0, colon));
+        minutes = std::stoi(digits.substr(colon + 1));
+    } else if (digits.length() <= 2) {
+        hours = std::stoi(digits);
+    } else {
+        hours = std::stoi(digits.substr(0, 2));
+        minutes = std::stoi(digits.substr(2));
+    }
+    return sign * (hours * 60 + minutes);
 }
 
 int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,

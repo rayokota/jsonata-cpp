@@ -4740,48 +4740,27 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
 
             // Try full ISO format with T: YYYY-MM-DDTHH:MM:SS[.sss][Z|±HH:MM]
             if (processedTimestamp.find('T') != std::string::npos) {
-                // Try parsing with milliseconds first
-                std::string timestampForParsing = processedTimestamp;
-
-                // Extract milliseconds if present
-                size_t dotPos = timestampForParsing.find('.');
-                if (dotPos != std::string::npos) {
-                    size_t endOfMillis = dotPos + 1;
-                    while (endOfMillis < timestampForParsing.length() &&
-                           std::isdigit(timestampForParsing[endOfMillis])) {
-                        endOfMillis++;
-                    }
-
-                    if (endOfMillis > dotPos + 1) {
-                        std::string millisStr = timestampForParsing.substr(
-                            dotPos + 1, endOfMillis - dotPos - 1);
-                        // Pad or truncate to 3 digits
-                        if (millisStr.length() < 3) {
-                            millisStr +=
-                                std::string(3 - millisStr.length(), '0');
-                        } else if (millisStr.length() > 3) {
-                            millisStr = millisStr.substr(0, 3);
-                        }
-                        milliseconds = std::stoi(millisStr);
-
-                        // Remove milliseconds from timestamp for std::get_time
-                        timestampForParsing =
-                            timestampForParsing.substr(0, dotPos) +
-                            timestampForParsing.substr(endOfMillis);
-                    }
-                }
-
-                // Parse without milliseconds
-                std::istringstream ss2(timestampForParsing);
+                std::istringstream ss2(processedTimestamp);
                 ss2 >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
                 if (!ss2.fail()) {
-                    // Only a UTC offset may follow the seconds: "Z", +HH or
+                    std::string rest;
+                    std::getline(ss2, rest);
+
+                    // Fractional seconds: keep the first three digits
+                    if (!rest.empty() && rest[0] == '.') {
+                        size_t end = rest.find_first_not_of("0123456789", 1);
+                        if (end == std::string::npos) end = rest.length();
+                        std::string millisStr = rest.substr(1, end - 1);
+                        millisStr.resize(3, '0');
+                        milliseconds = std::stoi(millisStr);
+                        rest = rest.substr(end);
+                    }
+
+                    // Only a UTC offset may follow: "Z", +HH or
                     // +HH:MM (+HHMM was rewritten above), at most 18 hours as
                     // in Java's ZoneOffset. Anything else is not ISO 8601.
                     static const std::regex offsetRegex(
                         R"([+-](?:(?:0\d|1[0-7])(?::[0-5]\d)?|18(?::00)?))");
-                    std::string rest;
-                    std::getline(ss2, rest);
                     if (rest.empty() || rest == "Z" || rest == "z") {
                         parsed = true;
                     } else if (std::regex_match(rest, offsetRegex)) {

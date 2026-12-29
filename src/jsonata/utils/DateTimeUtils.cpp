@@ -1512,10 +1512,12 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
     tm.tm_sec = components['s'];
 
     // Convert to UTC milliseconds (Java line 1048)
-    std::time_t time = timegm_utc(&tm);
     // Guard against platforms where timegm cannot represent dates before 1900
-    // which would return -1 and lead to a bogus -1000 ms result
-    if (time == static_cast<std::time_t>(-1)) {
+    // and returns -1. That is also the valid result for 1969-12-31T23:59:59, so
+    // check tm_wday too, which is only filled in on success.
+    tm.tm_wday = -1;
+    std::time_t time = timegm_utc(&tm);
+    if (time == static_cast<std::time_t>(-1) && tm.tm_wday == -1) {
         throw JException("D3110", 0, timestamp);
     }
     int64_t millis = static_cast<int64_t>(time) * 1000 + components['f'];
@@ -1795,6 +1797,11 @@ std::string DateTimeUtils::formatComponent(
         int64_t intValue = std::stoi(componentValue);
         componentValue = formatInteger(intValue, markerSpec.integerFormat);
     } else if (markerSpec.component == 'Z' || markerSpec.component == 'z') {
+        // Format the magnitude and add the sign once at the end, so that it is
+        // not repeated on the minutes or lost when the hours are zero
+        const bool negativeOffset = offsetHours * 100 + offsetMinutes < 0;
+        offsetHours = std::abs(offsetHours);
+        offsetMinutes = std::abs(offsetMinutes);
         int64_t offset = offsetHours * 100 + offsetMinutes;
 
         // Simple implementation: for UTC (offset 0), return "Z" if 't' modifier
@@ -1863,9 +1870,7 @@ std::string DateTimeUtils::formatComponent(
             }
 
             // Add sign prefix (Java line 850-852)
-            if (offset >= 0) {
-                componentValue = "+" + componentValue;
-            }
+            componentValue = (negativeOffset ? "-" : "+") + componentValue;
 
             if (markerSpec.component == 'z') {
                 componentValue = "GMT" + componentValue;
@@ -2202,23 +2207,13 @@ int64_t DateTimeUtils::TimezoneMatcherPart::parse(const std::string& value) {
         processedValue = value.substr(3);  // Remove "GMT"
     }
 
-    int64_t offsetHours = 0, offsetMinutes = 0;
     if (hasSeparator) {
         size_t sepPos = processedValue.find(separatorChar);
         if (sepPos != std::string::npos) {
-            offsetHours = std::stoi(processedValue.substr(0, sepPos));
-            offsetMinutes = std::stoi(processedValue.substr(sepPos + 1));
-        }
-    } else {
-        int64_t numdigits = static_cast<int64_t>(processedValue.length()) - 1;
-        if (numdigits <= 2) {
-            offsetHours = std::stoi(processedValue);
-        } else {
-            offsetHours = std::stoi(processedValue.substr(0, 3));
-            offsetMinutes = std::stoi(processedValue.substr(3));
+            processedValue.replace(sepPos, separatorChar.length(), ":");
         }
     }
-    return offsetHours * 60 + offsetMinutes;
+    return parseOffsetMinutes(processedValue);
 }
 
 int64_t DateTimeUtils::NameLookupMatcherPart::parse(const std::string& value) {

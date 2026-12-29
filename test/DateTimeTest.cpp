@@ -125,6 +125,49 @@ TEST_F(DateTimeTest, testToMillisPictureWithoutZoneRejectsOffset) {
     }
 }
 
+TEST_F(DateTimeTest, testToMillisWithoutPictureFraction) {
+    for (const std::string suffix : {"Z.123", "+05:30.5", ".5.5Z", ".5junk"}) {
+        Jsonata expr("$toMillis('2004-07-01T05:30:00" + suffix + "')");
+        EXPECT_THROW(expr.evaluate(nullptr), JException) << suffix;
+    }
+    const std::pair<std::string, long long> valid[] = {
+        {".", 0}, {".5", 500}, {".07Z", 70}, {".001999", 1},
+        {".5-0330", 500 + 12600000}, {".123+05:30", 123 - 19800000}};
+    for (const auto& [suffix, delta] : valid) {
+        Jsonata expr("$toMillis('2004-07-01T05:30:00" + suffix + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(),
+                  1088659800000LL + delta)
+            << suffix;
+    }
+}
+
+TEST_F(DateTimeTest, testFromMillisNegativeOffset) {
+    const std::vector<std::vector<std::string>> cases = {
+        {"[Z01:01]", "-0030", "-00:30"}, {"[Z]", "-0330", "-03:30"},
+        {"[Z0101]", "-0330", "-0330"},   {"[Z01:01t]", "-0330", "-03:30"},
+        {"[z]", "-0330", "GMT-03:30"},   {"[Z0]", "-0330", "-3:30"},
+        {"[Z0]", "-0500", "-5"},         {"[Z01:01]", "-0500", "-05:00"},
+        {"[Z01:01]", "+0530", "+05:30"}, {"[Z01:01]", "0000", "+00:00"},
+        {"[Z01:01t]", "0000", "Z"}};
+    for (const auto& c : cases) {
+        Jsonata expr("$fromMillis(0, '" + c[0] + "', '" + c[1] + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c[2])
+            << c[0] << " " << c[1];
+    }
+    const std::string pic =
+        "'[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01][Z01:01t]'";
+    Jsonata roundTrip("$toMillis($fromMillis(1531310400000, " + pic +
+                      ", '-0330'), " + pic + ")");
+    EXPECT_EQ(roundTrip.evaluate(nullptr).get<long long>(), 1531310400000LL);
+}
+
+TEST_F(DateTimeTest, testToMillisPictureOneSecondBeforeEpoch) {
+    Jsonata expr(
+        "$toMillis('1969-12-31T23:59:59Z', "
+        "'[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01][Z01:01t]')");
+    EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), -1000LL);
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

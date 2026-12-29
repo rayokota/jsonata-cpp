@@ -1793,8 +1793,11 @@ std::string DateTimeUtils::formatComponent(
             // string
         }
     } else if (markerSpec.component == 'f') {
-        int64_t intValue = std::stoi(componentValue);
-        componentValue = formatInteger(intValue, markerSpec.integerFormat);
+        const int64_t millis = std::stoi(componentValue);
+        componentValue =
+            markerSpec.integerFormat.primary == Formats::DECIMAL
+                ? formatFractionalSeconds(millis, markerSpec)
+                : formatInteger(millis, markerSpec.integerFormat);
     } else if (markerSpec.component == 'Z' || markerSpec.component == 'z') {
         // Format the magnitude and add the sign once at the end, so that it is
         // not repeated on the minutes or lost when the hours are zero
@@ -1851,6 +1854,53 @@ std::string DateTimeUtils::formatComponent(
     }
 
     return componentValue;
+}
+
+// Formats milliseconds as a decimal fraction of a second (XPath F&O 9.8.4.5):
+// digits are padded and truncated on the right, so 29 ms is .029 with [f1] and
+// .02 with [f01].
+std::string DateTimeUtils::formatFractionalSeconds(int64_t millis,
+                                                   const SpecPart& markerSpec) {
+    const std::vector<uint32_t> picture =
+        utf8ToCodepoints(markerSpec.presentation1);
+    // The empty modifier keeps any semicolon in the picture a grouping separator
+    const Format format = analyseIntegerPicture(markerSpec.presentation1 + ";");
+    int64_t minDigits = format.mandatoryDigits;
+    int64_t maxDigits = minDigits + format.optionalDigits;
+    if (markerSpec.width.first != -1 || markerSpec.width.second != -1) {
+        minDigits = std::max(minDigits, markerSpec.width.first);
+        maxDigits = std::max({maxDigits, minDigits, markerSpec.width.second});
+    } else if (picture.size() == 1) {
+        maxDigits = 3;  // a single digit allows the full millisecond precision
+    }
+
+    std::string fraction = leftPad(std::to_string(millis), 3, "0");
+    fraction.erase(fraction.find_last_not_of('0') + 1);
+    if (static_cast<int64_t>(fraction.length()) < minDigits) {
+        fraction.resize(minDigits, '0');
+    }
+    if (static_cast<int64_t>(fraction.length()) > maxDigits) {
+        fraction.resize(maxDigits);
+    }
+
+    // Grouping separators are placed by counting digits from the left
+    std::string result;
+    size_t digit = 0;
+    const auto appendDigit = [&]() {
+        utf8::unchecked::append(
+            static_cast<uint32_t>(format.zeroCode + fraction[digit] - '0'),
+            std::back_inserter(result));
+    };
+    for (const uint32_t c : picture) {
+        if (c == '#' || (c >= format.zeroCode && c <= format.zeroCode + 9)) {
+            if (digit < fraction.length()) appendDigit();
+            digit++;
+        } else if (digit < fraction.length()) {
+            utf8::unchecked::append(c, std::back_inserter(result));
+        }
+    }
+    for (; digit < fraction.length(); digit++) appendDigit();
+    return result;
 }
 
 std::string DateTimeUtils::getDateTimeFragment(

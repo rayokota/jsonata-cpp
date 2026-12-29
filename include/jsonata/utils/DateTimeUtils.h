@@ -265,6 +265,8 @@ class DateTimeUtils {
     static std::string formatComponent(
         const std::chrono::system_clock::time_point& date,
         const SpecPart& markerSpec, int64_t offsetHours, int64_t offsetMinutes);
+    static std::string formatFractionalSeconds(int64_t millis,
+                                               const SpecPart& markerSpec);
     static std::string getDateTimeFragment(
         const std::chrono::system_clock::time_point& date, char component);
     static PictureMatcher generateRegex(const PictureFormat& formatSpec);

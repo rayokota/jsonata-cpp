@@ -296,6 +296,25 @@ TEST_F(DateTimeTest, testToMillisRejectsFractionWithoutDigits) {
     EXPECT_EQ(valid.evaluate(nullptr).get<long long>(), 1580704200500LL);
 }
 
+TEST_F(DateTimeTest, testFromMillisFractionalSeconds) {
+    const std::vector<std::vector<std::string>> cases = {
+        {"29", "[f1]", "029"},      {"29", "[f]", "029"},
+        {"29", "[f01]", "02"},      {"29", "[f001]", "029"},
+        {"500", "[f1]", "5"},       {"0", "[f1]", "0"},
+        {"500", "[f01]", "50"},     {"999", "[f01]", "99"},
+        {"50", "[f1,1-1]", "0"},    {"33", "[f1,4]", "0330"},
+        {"5", "[f1,1-3]", "005"},   {"500", "[f01,*-3]", "50"},
+        {"33", "[f0#]", "03"},      {"500", "[f0#]", "5"},
+        {"-1", "[s].[f01]", "59.99"}, {"33", "[f000001]", "033000"},
+        {"33", "[f0'00]", "0'33"},  {"33", "[f0'0]", "0'3"},
+        {"500", "[f0'#:#]", "5"},   {"33", "[f\u0660\u0661]", "\u0660\u0663"}};
+    for (const auto& c : cases) {
+        Jsonata expr("$fromMillis(" + c[0] + ", \"" + c[1] + "\")");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c[2])
+            << c[0] << " " << c[1];
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

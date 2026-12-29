@@ -168,6 +168,39 @@ TEST_F(DateTimeTest, testToMillisPictureOneSecondBeforeEpoch) {
     EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), -1000LL);
 }
 
+TEST_F(DateTimeTest, testFromMillisBeforeEpochWithMilliseconds) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"-1", "1969-12-31T23:59:59.999Z"},
+        {"-1000", "1969-12-31T23:59:59.000Z"},
+        {"-1500", "1969-12-31T23:59:58.500Z"},
+        {"-1373823243364", "1926-06-20T06:25:56.636Z"},
+        {"1500", "1970-01-01T00:00:01.500Z"}};
+    for (const auto& c : cases) {
+        Jsonata expr("$fromMillis(" + c.first + ")");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c.second);
+        Jsonata roundTrip("$toMillis($fromMillis(" + c.first + "))");
+        EXPECT_EQ(roundTrip.evaluate(nullptr).get<long long>(),
+                  std::stoll(c.first));
+    }
+    // The offset can move the time across the epoch
+    Jsonata expr("$fromMillis(500, '[D01] [H01]:[m01]:[s01].[f001]', '-0500')");
+    EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), "31 19:00:00.500");
+}
+
+TEST_F(DateTimeTest, testFromMillisShortTimezonePictures) {
+    const std::vector<std::vector<std::string>> cases = {
+        {"[Z01]", "+0500", "+05"},     {"[Z01]", "-0330", "-03:30"},
+        {"[Z01]", "-0030", "-00:30"},  {"[z01]", "+0530", "GMT+05:30"},
+        {"[Z001]", "+0530", "+530"},   {"[Z001]", "-0030", "-030"},
+        {"[Z0001]", "+0530", "+0530"}, {"[Z0001]", "-0030", "-0030"},
+        {"[Z01t]", "0000", "Z"}};
+    for (const auto& c : cases) {
+        Jsonata expr("$fromMillis(0, '" + c[0] + "', '" + c[1] + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c[2])
+            << c[0] << " " << c[1];
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

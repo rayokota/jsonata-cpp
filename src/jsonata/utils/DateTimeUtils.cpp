@@ -794,8 +794,9 @@ int64_t DateTimeUtils::parseOffsetMinutes(const std::string& offset) {
     } else if (digits.length() <= 2) {
         hours = std::stoi(digits);
     } else {
-        hours = std::stoi(digits.substr(0, 2));
-        minutes = std::stoi(digits.substr(2));
+        // The last two digits are the minutes: 0530 or 530
+        hours = std::stoi(digits.substr(0, digits.length() - 2));
+        minutes = std::stoi(digits.substr(digits.length() - 2));
     }
     return sign * (hours * 60 + minutes);
 }
@@ -1701,6 +1702,9 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                         throw JException("D3134", 0);
                     }
                 }
+                def.integerFormat = analyseIntegerPicture(
+                    def.presentation1.empty() ? "01:01" : def.presentation1);
+                def.integerFormat.ordinal = def.ordinal;
             }
 
             format.parts.push_back(def);
@@ -1809,50 +1813,13 @@ std::string DateTimeUtils::formatComponent(
         if (offset == 0 && markerSpec.presentation2 == 't') {
             componentValue = "Z";
         } else {
-            // Match Java implementation exactly from DateTimeUtils.java line
-            // 833-851
-            if (markerSpec.integerFormat.regular ||
-                markerSpec.presentation1 == "01:01" ||
-                markerSpec.presentation1 == "0101") {
-                // Has grouping separator (like colon in "01:01") or special
-                // patterns
-                if (markerSpec.presentation1 == "01:01") {
-                    // Format as +HH:MM
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") + ":" +
-                                     formatInteger(minutes, "00");
-                } else if (markerSpec.presentation1 == "0101") {
-                    // Format as +HHMM (no colon) - for patterns like [Z0101t]
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") +
-                                     formatInteger(minutes, "00");
-                } else {
-                    componentValue =
-                        formatInteger(offset, markerSpec.integerFormat);
-                }
+            if (markerSpec.integerFormat.regular) {
+                // Hours and minutes with a separator, such as [Z01:01]
+                componentValue =
+                    formatInteger(offset, markerSpec.integerFormat);
             } else {
                 int64_t numDigits = markerSpec.integerFormat.mandatoryDigits;
-
-                // Handle special timezone formatting cases
-                if (numDigits == 0 && markerSpec.presentation1.empty()) {
-                    // Default case for [Z] - should be treated as "01:01"
-                    // format
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") + ":" +
-                                     formatInteger(minutes, "00");
-                } else if (markerSpec.presentation1 == "0") {
-                    // Special case for [Z0] - minimal format (like "-5" or
-                    // "+10")
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = std::to_string(hours);
-                    if (minutes != 0) {
-                        componentValue += ":" + formatInteger(minutes, "00");
-                    }
-                } else if (numDigits == 1 || numDigits == 2) {
+                if (numDigits == 1 || numDigits == 2) {
                     // Format hours only, add :MM if minutes != 0
                     componentValue =
                         formatInteger(offsetHours, markerSpec.integerFormat);
@@ -1893,14 +1860,15 @@ std::string DateTimeUtils::formatComponent(
 
 std::string DateTimeUtils::getDateTimeFragment(
     const std::chrono::system_clock::time_point& date, char component) {
-    // Convert time_point64_t to tm for easier date calculations
-    std::time_t time_t_date = std::chrono::system_clock::to_time_t(date);
+    // Convert time_point64_t to tm for easier date calculations. Round down to
+    // the second, so that the milliseconds are not negative before 1970.
+    const auto seconds = std::chrono::floor<std::chrono::seconds>(date);
+    std::time_t time_t_date = std::chrono::system_clock::to_time_t(seconds);
     std::tm* tm_date = std::gmtime(&time_t_date);
 
     // Get milliseconds from time_point
-    auto duration = date.time_since_epoch();
     auto millis =
-        std::chrono::duration_cast<std::chrono::milliseconds>(duration) % 1000;
+        std::chrono::duration_cast<std::chrono::milliseconds>(date - seconds);
 
     std::string componentValue = "";
     switch (component) {

@@ -1415,7 +1415,22 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
             components['m'] = std::stoi(match[5].str());
             components['s'] = std::stoi(match[6].str());
             components['f'] = match[7].matched ? std::stoi(match[7].str()) : 0;
-            if (match[8].matched) {
+            // A zone in the timestamp must be covered by the picture, either by
+            // a [Z]/[z] component or by the same literal text
+            const bool hasZoneComponent = components_in_picture.count('Z') ||
+                                          components_in_picture.count('z');
+            const size_t zoneStart =
+                match[7].matched ? match.position(7) + match.length(7)
+                                 : match.position(6) + match.length(6);
+            const std::string zone = timestamp.substr(zoneStart);
+            if (!hasZoneComponent && !zone.empty() &&
+                (picture.length() < zone.length() ||
+                 picture.compare(picture.length() - zone.length(),
+                                 zone.length(), zone) != 0)) {
+                throw std::runtime_error(
+                    "Timestamp does not match picture format");
+            }
+            if (hasZoneComponent && match[8].matched) {
                 // Numeric offset: apply the sign to hours and minutes alike
                 components['Z'] = parseOffsetMinutes(match[8].str() +
                                                      match[9].str());

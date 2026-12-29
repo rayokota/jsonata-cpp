@@ -4775,15 +4775,19 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
                 std::istringstream ss2(timestampForParsing);
                 ss2 >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
                 if (!ss2.fail()) {
-                    parsed = true;
-                    // Whatever follows the seconds is the UTC offset: "Z" or
-                    // a signed +HH:MM / -HH:MM
+                    // Only a UTC offset may follow the seconds: "Z", +HH or
+                    // +HH:MM (+HHMM was rewritten above), at most 18 hours as
+                    // in Java's ZoneOffset. Anything else is not ISO 8601.
+                    static const std::regex offsetRegex(
+                        R"([+-](?:(?:0\d|1[0-7])(?::[0-5]\d)?|18(?::00)?))");
                     std::string rest;
                     std::getline(ss2, rest);
-                    if (rest.length() > 1 &&
-                        (rest[0] == '+' || rest[0] == '-')) {
+                    if (rest.empty() || rest == "Z" || rest == "z") {
+                        parsed = true;
+                    } else if (std::regex_match(rest, offsetRegex)) {
                         offsetMinutes =
                             utils::DateTimeUtils::parseOffsetMinutes(rest);
+                        parsed = true;
                     }
                 }
             }

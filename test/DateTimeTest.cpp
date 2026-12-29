@@ -91,6 +91,40 @@ TEST_F(DateTimeTest, testToMillisWithoutPictureHonoursOffset) {
     EXPECT_EQ(e.evaluate(nullptr).get<long long>(), 1088640000001LL);
 }
 
+TEST_F(DateTimeTest, testToMillisWithoutPictureRejectsMalformedOffset) {
+    for (const std::string suffix :
+         {"+99:99", "+18:01", "+05:60", "+-5:30", "+05:30junk", "+05:30:15",
+          "+5", "+", "+05:", "+abc", "junk", "Zjunk"}) {
+        Jsonata expr("$toMillis('2004-07-01T05:30:00" + suffix + "')");
+        try {
+            expr.evaluate(nullptr);
+            ADD_FAILURE() << "accepted " << suffix;
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), "D3110") << suffix;
+        }
+    }
+    Jsonata hours("$toMillis('2004-07-01T05:30:00+05')");
+    EXPECT_EQ(hours.evaluate(nullptr).get<long long>(), 1088641800000LL);
+    Jsonata max("$toMillis('2004-07-01T18:00:00+18:00')");
+    EXPECT_EQ(max.evaluate(nullptr).get<long long>(), 1088640000000LL);
+}
+
+TEST_F(DateTimeTest, testToMillisPictureWithoutZoneRejectsOffset) {
+    const std::string pic = "[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01]";
+    for (const std::string zone : {"+02:00", "-0330", "Z"}) {
+        Jsonata expr("$toMillis('2018-07-11T12:00:00" + zone + "', '" + pic +
+                     "')");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << zone;
+    }
+    // Literal text in the picture is matched but does not shift the time
+    for (const std::string zone : {"", "Z", "+02:00"}) {
+        Jsonata expr("$toMillis('2018-07-11T12:00:00" + zone + "', '" + pic +
+                     zone + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), 1531310400000LL)
+            << zone;
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

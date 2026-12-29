@@ -58,26 +58,6 @@
             "reason": "formatNumber exponent not implemented"
         },
         {
-            "name": "function-fromMillis/formatDateTime.json_61",
-            "alternateResult": "Week: 0 of February",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_63",
-            "alternateResult": "Week: 0 of January",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_64",
-            "alternateResult": "Week: 5 of July",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_65",
-            "alternateResult": "Week: 5 of December",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
             "name": "function-string/case006.json",
             "alternateResult": "1e+20",
             "reason": "toString precision should be 15, handled differently by Java Bigdecimal(..., new MathContext(15)"

@@ -1864,7 +1864,17 @@ std::string DateTimeUtils::getDateTimeFragment(
     // the second, so that the milliseconds are not negative before 1970.
     const auto seconds = std::chrono::floor<std::chrono::seconds>(date);
     std::time_t time_t_date = std::chrono::system_clock::to_time_t(seconds);
-    std::tm* tm_date = std::gmtime(&time_t_date);
+    // Copy the result: gmtime reuses its buffer
+    const std::tm tm_copy = *std::gmtime(&time_t_date);
+    const std::tm* tm_date = &tm_copy;
+
+    // An ISO week belongs to the year and to the month of its Thursday
+    auto thursdayOfWeek = [&]() {
+        const int isoDay = tm_date->tm_wday == 0 ? 7 : tm_date->tm_wday;
+        const std::time_t thursday = std::chrono::system_clock::to_time_t(
+            seconds + std::chrono::hours(24 * (4 - isoDay)));
+        return *std::gmtime(&thursday);
+    };
 
     // Get milliseconds from time_point
     auto millis =
@@ -1891,62 +1901,18 @@ std::string DateTimeUtils::getDateTimeFragment(
             componentValue =
                 std::to_string(tm_date->tm_wday == 0 ? 7 : tm_date->tm_wday);
             break;
-        case 'W': {  // ISO week number (1-53) - match Java:
-                     // date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
-            int64_t isoWeek, isoYear;
-            calculateISOWeekDate(tm_date->tm_year + 1900, tm_date->tm_mon + 1,
-                                 tm_date->tm_mday, isoYear, isoWeek);
-            componentValue = std::to_string(isoWeek);
+        case 'W':  // ISO week number (1-53)
+            componentValue = std::to_string(thursdayOfWeek().tm_yday / 7 + 1);
             break;
-        }
-        case 'w': {  // week in month - match Java:
-                     // date.get(WeekFields.ISO.weekOfMonth())
-            // ISO week-of-month calculation: first week must have at least 4
-            // days in the month
-            std::tm firstOfMonth = *tm_date;
-            firstOfMonth.tm_mday = 1;
-            std::mktime(&firstOfMonth);  // normalize
-
-            int64_t firstDayOfWeek =
-                firstOfMonth.tm_wday;  // 0=Sunday, 1=Monday, etc.
-
-            // Convert to ISO: 1=Monday, 2=Tuesday, ..., 7=Sunday
-            int64_t isoFirstDay = (firstDayOfWeek == 0) ? 7 : firstDayOfWeek;
-
-            // Calculate days from Monday to first day of month
-            int64_t daysFromMonday =
-                isoFirstDay - 1;  // 0=Monday starts week, 6=Sunday starts week
-
-            // If first week has < 4 days (starts Thu, Fri, Sat, Sun), it's week
-            // 0
-            int64_t weekInMonth;
-            if (daysFromMonday >=
-                4) {  // Thursday (4), Friday (5), Saturday (6), Sunday (0->7)
-                // First few days beint64_t to week 0
-                int64_t firstMondayDay = 8 - daysFromMonday;  // Next Monday
-                if (tm_date->tm_mday < firstMondayDay) {
-                    weekInMonth = 0;
-                } else {
-                    weekInMonth = 1 + (tm_date->tm_mday - firstMondayDay) / 7;
-                }
-            } else {
-                // First week starts Monday/Tuesday/Wednesday - has >= 4 days
-                weekInMonth = 1 + (tm_date->tm_mday + daysFromMonday - 1) / 7;
-            }
-
-            componentValue = std::to_string(weekInMonth);
+        case 'w':  // week in month (1-5)
+            componentValue =
+                std::to_string((thursdayOfWeek().tm_mday - 1) / 7 + 1);
             break;
-        }
-        case 'X': {  // ISO week-based year - match Java:
-                     // date.get(IsoFields.WEEK_BASED_YEAR)
-            int64_t isoWeek, isoYear;
-            calculateISOWeekDate(tm_date->tm_year + 1900, tm_date->tm_mon + 1,
-                                 tm_date->tm_mday, isoYear, isoWeek);
-            componentValue = std::to_string(isoYear);
+        case 'X':  // ISO week-numbering year
+            componentValue = std::to_string(thursdayOfWeek().tm_year + 1900);
             break;
-        }
-        case 'x':  // month in year (same as M)
-            componentValue = std::to_string(tm_date->tm_mon + 1);
+        case 'x':  // ISO week-numbering month
+            componentValue = std::to_string(thursdayOfWeek().tm_mon + 1);
             break;
         case 'H':  // hour in day (24 hours, 0-23)
             componentValue = std::to_string(tm_date->tm_hour);
@@ -1988,87 +1954,6 @@ std::string DateTimeUtils::getDateTimeFragment(
             break;
     }
     return componentValue;
-}
-
-// Helper function to calculate ISO week date (week number and week-based year)
-// Based on ISO 8601 standard: Week 1 is the first week that contains the first
-// Thursday of the year
-void DateTimeUtils::calculateISOWeekDate(int64_t year, int64_t month, int64_t day,
-                                         int64_t& isoYear, int64_t& isoWeek) {
-    // Create a tm structure for the given date
-    std::tm date = {};
-    date.tm_year = year - 1900;
-    date.tm_mon = month - 1;
-    date.tm_mday = day;
-    std::mktime(&date);  // normalize to get tm_wday and tm_yday
-
-    // Convert tm_wday (0=Sunday) to ISO weekday (1=Monday, 7=Sunday)
-    int64_t isoWeekday = (date.tm_wday == 0) ? 7 : date.tm_wday;
-
-    // Calculate the Monday of the week containing this date
-    int64_t daysSinceMonday = isoWeekday - 1;
-    std::tm mondayOfWeek = date;
-    mondayOfWeek.tm_mday -= daysSinceMonday;
-    std::mktime(&mondayOfWeek);  // normalize
-
-    // Calculate January 4th of this year (which is always in week 1)
-    std::tm jan4 = {};
-    jan4.tm_year = year - 1900;
-    jan4.tm_mon = 0;  // January
-    jan4.tm_mday = 4;
-    std::mktime(&jan4);
-
-    // Calculate the Monday of the week containing January 4th (start of week 1)
-    int64_t jan4Weekday = (jan4.tm_wday == 0) ? 7 : jan4.tm_wday;
-    std::tm week1Monday = jan4;
-    week1Monday.tm_mday -= (jan4Weekday - 1);
-    std::mktime(&week1Monday);
-
-    // Calculate the difference in days between our Monday and week 1 Monday
-    std::time_t mondayTime = std::mktime(&mondayOfWeek);
-    std::time_t week1Time = std::mktime(&week1Monday);
-    int64_t daysDiff = static_cast<int64_t>((mondayTime - week1Time) / (24 * 3600));
-
-    // Calculate week number
-    int64_t calculatedWeek = (daysDiff / 7) + 1;
-
-    if (calculatedWeek < 1) {
-        // This date belongs to the last week of the previous year
-        isoYear = year - 1;
-        // Calculate how many weeks the previous year had
-        calculateISOWeekDate(year - 1, 12, 31, isoYear, isoWeek);
-        // isoWeek is now the last week number of previous year
-    } else if (calculatedWeek > 52) {
-        // Check if this is week 53 or belongs to week 1 of next year
-        // Calculate January 4th of next year
-        std::tm nextJan4 = {};
-        nextJan4.tm_year = year + 1 - 1900;
-        nextJan4.tm_mon = 0;
-        nextJan4.tm_mday = 4;
-        std::mktime(&nextJan4);
-
-        // Calculate Monday of week 1 of next year
-        int64_t nextJan4Weekday = (nextJan4.tm_wday == 0) ? 7 : nextJan4.tm_wday;
-        std::tm nextWeek1Monday = nextJan4;
-        nextWeek1Monday.tm_mday -= (nextJan4Weekday - 1);
-        std::mktime(&nextWeek1Monday);
-
-        std::time_t nextWeek1Time = std::mktime(&nextWeek1Monday);
-
-        if (mondayTime >= nextWeek1Time) {
-            // This date belongs to week 1 of next year
-            isoYear = year + 1;
-            isoWeek = 1;
-        } else {
-            // This is genuinely week 53 of current year
-            isoYear = year;
-            isoWeek = calculatedWeek;
-        }
-    } else {
-        // Normal case - week belongs to current year
-        isoYear = year;
-        isoWeek = calculatedWeek;
-    }
 }
 
 DateTimeUtils::PictureMatcher DateTimeUtils::generateRegex(

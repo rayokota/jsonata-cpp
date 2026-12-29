@@ -201,6 +201,29 @@ TEST_F(DateTimeTest, testFromMillisShortTimezonePictures) {
     }
 }
 
+TEST_F(DateTimeTest, testFromMillisWeekComponents) {
+    // {start of the day, ISO year, week in year, month of the week, week in
+    // month}
+    const std::vector<std::pair<long long, std::string>> cases = {
+        {1148947200000LL, "2006 22 6 1"},  // 2006-05-30. Its Thursday is 1 June
+        {3847305600000LL, "2091 48 11 5"},  // 2091-12-01. Its Thursday is 29 November
+        {1546214400000LL, "2019 1 1 1"},  // 2018-12-31
+        {1609632000000LL, "2020 53 12 5"},  // 2021-01-03
+        {0LL, "1970 1 1 1"},  // 1970-01-01
+        {-86400000LL, "1970 1 1 1"},  // 1969-12-31
+        {-2414534400000LL, "1893 26 6 5"},  // 1893-06-27
+        {-2993760000000LL, "1875 7 2 3"},  // 1875-02-18
+    };
+    for (const auto& c : cases) {
+        for (const long long millis : {c.first, c.first + 86399999LL}) {
+            Jsonata expr("$fromMillis(" + std::to_string(millis) +
+                         ", '[X] [W] [x] [w]')");
+            EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c.second)
+                << millis;
+        }
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

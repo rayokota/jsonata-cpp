@@ -267,8 +267,6 @@ class DateTimeUtils {
         const SpecPart& markerSpec, int64_t offsetHours, int64_t offsetMinutes);
     static std::string getDateTimeFragment(
         const std::chrono::system_clock::time_point& date, char component);
-    static void calculateISOWeekDate(int64_t year, int64_t month, int64_t day, int64_t& isoYear,
-                                     int64_t& isoWeek);
     static PictureMatcher generateRegex(const PictureFormat& formatSpec);
     static std::unique_ptr<MatcherPart> generateRegex(char component,
                                                       const Format& formatSpec);

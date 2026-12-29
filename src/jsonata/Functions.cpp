@@ -4758,8 +4758,10 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
                     std::string rest;
                     std::getline(ss2, rest);
 
-                    // Fractional seconds: keep the first three digits
-                    if (!rest.empty() && rest[0] == '.') {
+                    // Fractional seconds: keep the first three digits. A '.'
+                    // without digits is left in place and rejected below.
+                    if (rest.length() > 1 && rest[0] == '.' &&
+                        std::isdigit(static_cast<unsigned char>(rest[1]))) {
                         size_t end = rest.find_first_not_of("0123456789", 1);
                         if (end == std::string::npos) end = rest.length();
                         std::string millisStr = rest.substr(1, end - 1);

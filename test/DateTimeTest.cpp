@@ -131,7 +131,7 @@ TEST_F(DateTimeTest, testToMillisWithoutPictureFraction) {
         EXPECT_THROW(expr.evaluate(nullptr), JException) << suffix;
     }
     const std::pair<std::string, long long> valid[] = {
-        {".", 0}, {".5", 500}, {".07Z", 70}, {".001999", 1},
+        {"", 0}, {".5", 500}, {".07Z", 70}, {".001999", 1},
         {".5-0330", 500 + 12600000}, {".123+05:30", 123 - 19800000}};
     for (const auto& [suffix, delta] : valid) {
         Jsonata expr("$toMillis('2004-07-01T05:30:00" + suffix + "')");
@@ -285,6 +285,15 @@ TEST_F(DateTimeTest, testToMillisWithoutMonthOrDay) {
         Jsonata expr("$toMillis('" + bad + "')");
         EXPECT_THROW(expr.evaluate(nullptr), JException) << bad;
     }
+}
+
+TEST_F(DateTimeTest, testToMillisRejectsFractionWithoutDigits) {
+    for (const std::string rest : {".", ".Z", ".+05:30", ".-0330"}) {
+        Jsonata expr("$toMillis('2020-02-03T10:00:00" + rest + "')");
+        EXPECT_THROW(expr.evaluate(nullptr), JException) << rest;
+    }
+    Jsonata valid("$toMillis('2020-02-03T10:00:00.5+05:30')");
+    EXPECT_EQ(valid.evaluate(nullptr).get<long long>(), 1580704200500LL);
 }
 
 TEST_F(DateTimeTest, testModuloKeepsFraction) {

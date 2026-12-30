@@ -2717,9 +2717,9 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         processedInput = sequence;
     }
 
-    // CRITICAL: put the processed input (which may be wrapped) into the
-    // fresh execution environment as the root object "$"
-    exec_env->bind("$", processedInput);
+    // Put the input into the fresh execution environment as the root object
+    // "$". Not the wrapped input, as $$[1] is an item of the input itself.
+    exec_env->bind("$", anyInput);
 
     if (validateInput_) {
         Functions::validateInput(processedInput);
@@ -2791,7 +2791,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
         processedInput = sequence;
     }
 
-    exec_env->bind("$", processedInput);
+    exec_env->bind("$", anyInput);  // not the wrapped input
 
     if (validateInput_) {
         Functions::validateInput(processedInput);

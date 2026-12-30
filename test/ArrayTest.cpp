@@ -141,4 +141,40 @@ TEST_F(ArrayTest, sortReportsErrorsOfTheFunction) {
     }
 }
 
+TEST_F(ArrayTest, rootArray) {
+    // $$ is the input itself, also if it is an array
+    const std::vector<std::vector<std::string>> cases = {
+        {"$$[1]", "[1,2,3]", "2"},
+        {"$$[0]", "[1,2,3]", "1"},
+        {"$$[-1]", "[1,2,3]", "3"},
+        {"$$[3]", "[1,2,3]", "null"},
+        {"$$[$ > 1]", "[1,2,3]", "[2,3]"},
+        {"$$[[0,2]]", "[1,2,3]", "[1,3]"},
+        {"$[$$[1] - 1]", "[1,2,3]", "2"},
+        {"$map($, function($v) { $$[1] })", "[1,2]", "[2,2]"},
+        {"$sum($$)", "[1,2,3]", "6"},
+        {"$$ ~> $sum", "[1,2,3]", "6"},
+        {"$ ~> $sum", "[1,2,3]", "6"},
+        {"$$ ~> $sum()", "[1,2,3]", "6"},
+        {"$$ ~> $join('-')", R"(["a","b"])", R"("a-b")"},
+        {"$map($, function($v) { $v ~> $sum })", "[[1,2],[3]]", "[3,3]"},
+        {"$$", "[1,2,3]", "[1,2,3]"},
+        {"$$[]", "[1]", "[1]"},
+        {"$$[0]", "[[1,2],[3]]", "[1,2]"},
+        {"$$[0]", "[[1,2]]", "[1,2]"},
+        {"$$[a = 1]", R"([{"a":1},{"a":2}])", R"({"a":1})"},
+        {"$$[1].a", R"([{"a":1},{"a":2}])", "2"},
+        {"$$.a", R"([{"a":1},{"a":2}])", "[1,2]"},
+        {"$$[0]", R"({"a":1})", R"({"a":1})"}};
+    for (const auto& c : cases) {
+        Jsonata expression(c[0]);
+        EXPECT_EQ(
+            expression.evaluate(nlohmann::ordered_json::parse(c[1])).dump(),
+            c[2])
+            << c[0] << " " << c[1];
+        EXPECT_EQ(expression.evaluate(nlohmann::json::parse(c[1])).dump(), c[2])
+            << c[0] << " " << c[1];
+    }
+}
+
 } // namespace jsonata

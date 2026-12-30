@@ -427,6 +427,14 @@ Utils::JList Signature::validate(const Utils::JList &args,
                                 if (single != 'a' && match != param.subtype) {
                                     arrayOK = false;
                                 } else if (single == 'a') {
+                                    // Arrays in the input are plain vectors
+                                    if (arg.type() ==
+                                        typeid(std::vector<std::any>)) {
+                                        arg = Utils::JList(
+                                            std::any_cast<
+                                                const std::vector<std::any> &>(
+                                                arg));
+                                    }
                                     // Java reference: lines 355-369 - handle
                                     // List (both vector and RangeList)
                                     try {

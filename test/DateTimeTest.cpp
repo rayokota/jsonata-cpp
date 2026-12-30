@@ -515,4 +515,38 @@ TEST_F(DateTimeTest, toMillisYearDigits) {
     }
 }
 
+TEST_F(DateTimeTest, widthWithoutMaximum) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"YI,2", "MMXVIII"},
+        {"YI,2-*", "MMXVIII"},
+        {"YI,2-2", "XVIII"},
+        {"Yw,3", "two thousand and eighteen"},
+        {"Y,2", "18"},
+        {"Y,2-*", "18"},
+        {"f,*", "1"},
+        {"f1,*-*", "1"},
+        {"f", "168"},
+        {"f,3-3", "168"},
+        {"f001,*", "168"},
+    };
+    for (const auto& [marker, expected] : cases) {
+        auto result = Jsonata("$fromMillis(1521801216168, '[" + marker + "]')")
+                          .evaluate(nullptr);
+        EXPECT_EQ(result, expected) << marker;
+    }
+}
+
+TEST_F(DateTimeTest, toMillisAmWithoutHour) {
+    EXPECT_EQ(Jsonata("$toMillis('2018-06 am', '[Y]-[M] [P]')").evaluate(nullptr),
+              1527811200000LL);
+    EXPECT_EQ(Jsonata("$toMillis('2018 AM', '[Y] [P]')").evaluate(nullptr),
+              1514764800000LL);
+    EXPECT_EQ(Jsonata("$toMillis('2018-06-02 am', '[Y]-[M]-[D] [P]')").evaluate(nullptr),
+              1527897600000LL);
+    EXPECT_EQ(Jsonata("$toMillis('2018-06-02 12:30 am', '[Y]-[M]-[D] [h]:[m] [P]')").evaluate(nullptr),
+              1527899400000LL);
+    EXPECT_EQ(Jsonata("$toMillis('2018-06-02 02:30 pm', '[Y]-[M]-[D] [h]:[m] [P]')").evaluate(nullptr),
+              1527949800000LL);
+}
+
 } // namespace jsonata

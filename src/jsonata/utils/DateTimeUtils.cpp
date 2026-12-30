@@ -1457,6 +1457,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 }
                 def.width = {parseWidth(min),
                              parseWidth(max.empty() ? "" : max)};
+                def.hasWidth = true;
                 presMod = marker.substr(1, comma - 1);
             } else {
                 presMod = marker.substr(1);
@@ -1531,7 +1532,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                         // width
                         def.n = def.width.second;
                         def.integerFormat.mandatoryDigits = def.n;
-                    } else {
+                    } else if (def.integerFormat.primary == Formats::DECIMAL) {
                         int64_t w = def.integerFormat.mandatoryDigits +
                                 def.integerFormat.optionalDigits;
                         if (w >= 2) {
@@ -1715,7 +1716,7 @@ std::pair<int64_t, int64_t> DateTimeUtils::fractionalSecondsDigits(
     const Format format = analyseIntegerPicture(markerSpec.presentation1 + ";");
     int64_t minDigits = format.mandatoryDigits;
     int64_t maxDigits = minDigits + format.optionalDigits;
-    if (markerSpec.width.first != -1 || markerSpec.width.second != -1) {
+    if (markerSpec.hasWidth) {
         minDigits = std::max(minDigits, markerSpec.width.first);
         maxDigits = std::max({maxDigits, minDigits, markerSpec.width.second});
     } else if (utf8ToCodepoints(markerSpec.presentation1).size() == 1) {

@@ -133,6 +133,7 @@ class DateTimeUtils {
         std::string value;
         char component;
         std::pair<int64_t, int64_t> width;
+        bool hasWidth = false;  // true even if both widths are *
         std::string presentation1;
         char presentation2;
         bool ordinal = false;

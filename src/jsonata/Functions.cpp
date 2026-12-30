@@ -1964,7 +1964,24 @@ std::any Functions::funcApply(const std::any& func, const Utils::JList& args) {
                 if (jfunc.implementation) {
                     auto instance = Jsonata::getCurrentInstance();
                     auto env = instance ? instance->getEnvironment() : nullptr;
-                    return jfunc.implementation(args, std::any{}, env);
+                    if (!jfunc.signature) {
+                        return jfunc.implementation(args, std::any{}, env);
+                    }
+                    Utils::JList validatedArgs;
+                    try {
+                        // like jsonata-js, the context is null
+                        validatedArgs =
+                            jfunc.signature->validate(args, Utils::NULL_VALUE);
+                    } catch (const JException& ex) {
+                        // there is no call site that could name the function
+                        const auto& name = jfunc.signature->getFunctionName();
+                        if (ex.getExpected().has_value() || name.empty()) {
+                            throw;
+                        }
+                        throw JException(ex.getError(), ex.getLocation(),
+                                         ex.getCurrent(), name, ex.getExtra());
+                    }
+                    return jfunc.implementation(validatedArgs, std::any{}, env);
                 }
                 return std::any{};
             }

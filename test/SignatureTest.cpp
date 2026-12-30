@@ -77,6 +77,41 @@ TEST_F(SignatureTest, testNullArgument) {
     EXPECT_THROW(Jsonata("function($x)<n:n>{$x}(a)").evaluate(input), JException);
 }
 
+TEST_F(SignatureTest, testCallbackArgumentsAreValidated) {
+    const auto input = nlohmann::ordered_json::parse(R"({"b":{"x":"p","y":"q"}})");
+    const std::vector<std::vector<std::string>> errors = {
+        {"$map([null,1,'x'], $floor)", "T0410", "floor"},
+        {"$map(['x'], $abs)", "T0410", "abs"},
+        {"$map([1], $uppercase)", "T0410", "uppercase"},
+        {"$map(['x'], $sum)", "T0412", "sum"},
+        {"$map([null], $max)", "T0412", "max"},
+        {"$filter([1], $length)", "T0410", "length"},
+        {"$single([1], $length)", "T0410", "length"},
+        {"$each({'k':1}, $uppercase)", "T0410", "uppercase"},
+        {"$sift({'k':1}, $uppercase)", "T0410", "uppercase"}};
+    for (const auto& c : errors) {
+        try {
+            Jsonata(c[0]).evaluate(input);
+            ADD_FAILURE() << c[0];
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c[1]) << c[0];
+            EXPECT_NE(std::string(e.what()).find(c[2]), std::string::npos)
+                << c[0] << ": " << e.what();
+        }
+    }
+    const std::vector<std::vector<std::string>> results = {
+        {"$map(['a','b'], $uppercase)", R"(["A","B"])"},
+        {"$map([1.5,-2.5], $floor)", "[1,-3]"},
+        {"$map([1,2], $sum)", "[1,2]"},
+        {"$map([true,false], $reverse)", "[[true],[false]]"},
+        {"$map([2,3], $power)", "[1,3]"},
+        {"$each(b, $substringBefore)", R"(["p","q"])"},
+        {"$reduce([2,3,2], $power)", "64"}};
+    for (const auto& c : results) {
+        EXPECT_EQ(Jsonata(c[0]).evaluate(input).dump(), c[1]) << c[0];
+    }
+}
+
 TEST_F(SignatureTest, testAppliedSingleValueIsConvertedToArray) {
     const auto input = nlohmann::ordered_json::parse(R"({"a":true})");
     for (const std::string e : {"true ~> $reverse", "a ~> $reverse", "a ~> $reverse()", "$reverse(a)", "a ~> $sort"}) {

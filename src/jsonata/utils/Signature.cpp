@@ -543,7 +543,9 @@ int64_t Signature::getNumberOfArgs() const {
 int64_t Signature::getMinNumberOfArgs() const {
     int64_t res = 0;
     for (const auto &p : params_) {
-        if (p.regex.find('?') == std::string::npos) {
+        // A parameter that defaults to the context isn't optional here: the
+        // arguments of a callback are supplied by position
+        if (p.context || p.regex.find('?') == std::string::npos) {
             res++;
         }
     }

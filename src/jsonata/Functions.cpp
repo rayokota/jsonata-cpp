@@ -80,7 +80,8 @@ static inline std::optional<std::string> type(const std::any& value) {
 
 // Aggregation functions
 std::optional<double> Functions::sum(const Utils::JList& args) {
-    if (args.empty()) {
+    // undefined inputs always return undefined
+    if (args.empty() || !args[0].has_value()) {
         return std::nullopt;
     }
 
@@ -101,9 +102,6 @@ std::optional<double> Functions::sum(const Utils::JList& args) {
 
     // Use existing extractNumbers function
     auto numbers = extractNumbers(flatArgs);
-    if (numbers.empty()) {
-        return std::nullopt;
-    }
 
     double sum = 0.0;
     for (const auto& num : numbers) {
@@ -813,30 +811,37 @@ std::optional<std::string> Functions::formatBase(double value, int64_t radix) {
         throw JException("D3100", 0, radix);
     }
 
-    // Convert to long and then to string in the specified base
-    int64_t longValue = static_cast<int64_t>(*roundedValue);
+    const bool isNegative = *roundedValue < 0;
+    double number = std::abs(*roundedValue);
 
-    // Handle negative numbers
-    bool isNegative = longValue < 0;
-    if (isNegative) {
-        longValue = -longValue;
+    // Halve a number that is too large for an integer until it fits, which is
+    // exact, and double the digits as often
+    int64_t doublings = 0;
+    while (number >= 0x1p63) {
+        number /= 2;
+        doublings++;
     }
 
-    std::string result;
-    if (longValue == 0) {
-        result = "0";
-    } else {
-        const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-        while (longValue > 0) {
-            result = digits[longValue % radix] + result;
-            longValue /= radix;
+    // The least significant digit comes first
+    std::vector<int64_t> digits;
+    for (int64_t rest = static_cast<int64_t>(number); rest > 0; rest /= radix) {
+        digits.push_back(rest % radix);
+    }
+    for (; doublings > 0; doublings--) {
+        int64_t carry = 0;
+        for (int64_t& digit : digits) {
+            const int64_t doubled = digit * 2 + carry;
+            digit = doubled % radix;
+            carry = doubled / radix;
         }
+        if (carry > 0) digits.push_back(carry);
     }
+    if (digits.empty()) return "0";
 
-    if (isNegative) {
-        result = "-" + result;
+    std::string result = isNegative ? "-" : "";
+    for (auto digit = digits.rbegin(); digit != digits.rend(); ++digit) {
+        result += "0123456789abcdefghijklmnopqrstuvwxyz"[*digit];
     }
-
     return result;
 }
 
@@ -3365,13 +3370,18 @@ std::string Functions::formatNumberWithPattern(double value,
     // Round the value to the required precision
     double multiplier = std::pow(10.0, maxFractionalDigits);
     double rounded = std::round(value * multiplier) / multiplier;
+    if (std::abs(value * multiplier) >= 0x1p53) {
+        // The number has no more digits than that, and rounding it could only
+        // change it
+        rounded = value;
+    }
 
     // Split into integer and fractional parts - handle large numbers properly
     int64_t integerValue;
     double fractionalValue;
 
     // Check if the number is too large for long long
-    if (rounded > static_cast<double>(LLONG_MAX) ||
+    if (rounded >= static_cast<double>(LLONG_MAX) ||
         rounded < static_cast<double>(LLONG_MIN)) {
         // For very large numbers, format as string
         ClassicOStringStream tempOss;

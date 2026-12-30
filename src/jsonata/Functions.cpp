@@ -30,6 +30,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -5593,6 +5594,29 @@ std::string Functions::getFormattingCharacter(const std::string& value,
     return value;
 }
 
+// Format a number with more than 15 digits before the decimal point, padded with
+// zeros. As in jsonata-js, an integer keeps the digits needed to read the same
+// number back, and any other number is rounded to 15 digits.
+static std::string formatLargeNumber(double value) {
+    const bool isInteger = std::trunc(value) == value;
+    std::string text;
+    for (int digits = 15; digits <= 17; digits++) {
+        std::ostringstream oss;
+        oss << std::scientific << std::setprecision(digits - 1) << value;
+        text = oss.str();
+        if (!isInteger || std::strtod(text.c_str(), nullptr) == value) break;
+    }
+
+    const size_t ePos = text.find('e');
+    const size_t exponent = std::stoul(text.substr(ePos + 1));
+    const std::string sign = value < 0 ? "-" : "";
+    std::string digits = text.substr(sign.length(), ePos - sign.length());
+    digits.erase(1, 1);  // the decimal point
+    // Any digits beyond the integer part are zeros
+    digits.resize(exponent + 1, '0');
+    return sign + digits;
+}
+
 // Format double using Java BigDecimal logic
 void Functions::formatDouble(std::ostringstream& os, double value) {
     // Java: BigDecimal bd = new BigDecimal((Double)arg, new MathContext(15));
@@ -5674,6 +5698,13 @@ void Functions::formatDouble(std::ostringstream& os, double value) {
         // Handle special cases first to avoid floating point precision issues
         if (absValue == 1e-6) {
             os << "0.000001";
+            return;
+        }
+
+        // From here on, the number can have more than 15 integer digits, which
+        // must not be cut off
+        if (absValue >= 999999999999999.0) {
+            os << formatLargeNumber(value);
             return;
         }
 

@@ -52,4 +52,27 @@ TEST_F(NumberTest, testConst) {
     EXPECT_EQ(static_cast<int>(res.get<double>()), 1);
 }
 
+TEST_F(NumberTest, testLargeNumbersToString) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"12345678901234567890", "12345678901234567000"},
+        {"-12345678901234567890", "-12345678901234567000"},
+        {"9223372036854775807", "9223372036854776000"},
+        {"9223372036854775808", "9223372036854776000"},
+        {"1.5e19", "15000000000000000000"},
+        {"$parseInteger('98765432109876543210', '0')", "98765432109876540000"},
+        {"1e15 + 0.5", "1000000000000000"},
+        {"1234567890123456.5", "1234567890123460"},
+        {"999999999999999", "999999999999999"},
+        {"999999999999999.9", "1000000000000000"},
+        {"-999999999999999.9", "-1000000000000000"},
+        {"12345678901234.5", "12345678901234.5"}};
+    for (const auto& [number, expected] : cases) {
+        Jsonata expr("$string(" + number + ")");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), expected) << number;
+    }
+    Jsonata object("$string({'id': 12345678901234567890})");
+    EXPECT_EQ(object.evaluate(nullptr).get<std::string>(),
+              "{\"id\":12345678901234567000}");
+}
+
 } // namespace jsonata

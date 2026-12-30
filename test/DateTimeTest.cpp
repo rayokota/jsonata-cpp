@@ -2,9 +2,11 @@
 #include <jsonata/Jsonata.h>
 #include <nlohmann/json.hpp>
 #include <jsonata/JException.h>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace jsonata {
@@ -462,6 +464,41 @@ TEST_F(DateTimeTest, testToMillisOutOfRange) {
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);
+}
+
+TEST_F(DateTimeTest, widthModifierLimit) {
+    for (const std::string expression :
+         {"$fromMillis(0, '[Y,101]')", "$fromMillis(0, '[Y,600000000]')",
+          "$fromMillis(0, '[MNn,3-99999999999]')", "$fromMillis(0, '[f,1-0101]')",
+          "$toMillis('2018', '[Y,1-101]')"}) {
+        try {
+            Jsonata(expression).evaluate(nullptr);
+            ADD_FAILURE() << expression;
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), "D3142") << expression;
+        }
+    }
+    EXPECT_EQ(Jsonata("$length($fromMillis(0, '[D,0100]'))").evaluate(nullptr), 100);
+}
+
+// These took a time proportional to the square of the length, or worse
+TEST_F(DateTimeTest, toMillisLongText) {
+    const auto start = std::chrono::steady_clock::now();
+    const std::string ones(100000, '1');
+    std::string repeated;
+    for (int i = 0; i < 7; i++) repeated += "[f1]";
+    std::string separators;
+    for (int i = 0; i < 100000; i++) separators += "0.";
+    for (const auto& [timestamp, picture] :
+         std::vector<std::pair<std::string, std::string>>{
+             {ones + "x", "[f1][f1]"},
+             {std::string(75, '1') + "x", repeated},
+             {ones + ones + "x", "[f1]" + ones},
+             {"1x", "[Y" + separators + "]"}}) {
+        Jsonata expr("$toMillis('" + timestamp + "', '" + picture + "')");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null());
+    }
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
 } // namespace jsonata

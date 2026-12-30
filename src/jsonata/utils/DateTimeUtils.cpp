@@ -31,6 +31,7 @@
 #include <regex>
 #include <sstream>
 #include <stack>
+#include <unordered_set>
 
 #include "jsonata/JException.h"
 #include "jsonata/utils/Constants.h"
@@ -366,11 +367,11 @@ std::string DateTimeUtils::formatInteger(double value,
 // Helper function for padding strings
 std::string leftPad(const std::string& str, int64_t length,
                     const std::string& padChar) {
-    std::string result = str;
-    while (static_cast<int64_t>(result.length()) < length) {
-        result = padChar + result;
+    std::string padding;
+    while (static_cast<int64_t>(padding.length() + str.length()) < length) {
+        padding += padChar;
     }
-    return result;
+    return padding + str;
 }
 
 // Helper function to convert UTF-8 string to Unicode codepoints using utfcpp.
@@ -400,6 +401,10 @@ std::optional<std::string> DateTimeUtils::toAsciiDigits(
         codepoints.resize(codepoints.size() - std::min<size_t>(
                                                   codepoints.size(), 2));
     }
+    std::unordered_set<std::string> separators;
+    for (const GroupingSeparator& separator : format.groupingSeparators) {
+        separators.insert(separator.character);
+    }
     std::string result;
     for (const uint32_t codepoint : codepoints) {
         if (codepoint >= format.zeroCode && codepoint <= format.zeroCode + 9) {
@@ -408,12 +413,7 @@ std::optional<std::string> DateTimeUtils::toAsciiDigits(
         }
         std::string character;
         utf8::unchecked::append(codepoint, std::back_inserter(character));
-        const bool isSeparator = std::any_of(
-            format.groupingSeparators.begin(), format.groupingSeparators.end(),
-            [&](const GroupingSeparator& separator) {
-                return separator.character == character;
-            });
-        if (!isSeparator) result += character;
+        if (separators.count(character) == 0) result += character;
     }
     return result;
 }
@@ -789,6 +789,51 @@ bool isAsciiSpace(char c) {
     return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
+// For each position in the text, the end of the run of the given characters that
+// starts there. It is found once for all positions, as finding it at each of them
+// could take time proportional to the square of the length.
+std::vector<size_t> findRunEnds(const std::string& text,
+                                const std::string& chars) {
+    std::vector<size_t> ends(text.length() + 1, text.length());
+    for (size_t i = text.length(); i-- > 0;) {
+        if (chars.find(text[i]) == std::string::npos) {
+            ends[i] = i;
+        } else {
+            ends[i] = ends[i + 1];
+        }
+    }
+    return ends;
+}
+
+// The positions where the literal occurs in the text, found in a single pass
+// (Knuth-Morris-Pratt)
+std::vector<char> findOccurrences(const std::string& text,
+                                  const std::string& literal) {
+    std::vector<char> found(text.length() + 1);
+    if (literal.empty() || literal.length() > text.length()) return found;
+    // For each prefix of the literal, the length of its longest proper prefix
+    // that is also a suffix of it
+    std::vector<size_t> overlap(literal.length());
+    for (size_t i = 1, matched = 0; i < literal.length(); i++) {
+        while (matched > 0 && literal[i] != literal[matched]) {
+            matched = overlap[matched - 1];
+        }
+        if (literal[i] == literal[matched]) matched++;
+        overlap[i] = matched;
+    }
+    for (size_t i = 0, matched = 0; i < text.length(); i++) {
+        while (matched > 0 && text[i] != literal[matched]) {
+            matched = overlap[matched - 1];
+        }
+        if (text[i] == literal[matched]) matched++;
+        if (matched == literal.length()) {
+            found[i + 1 - matched] = 1;
+            matched = overlap[matched - 1];
+        }
+    }
+    return found;
+}
+
 // The value of a string of ASCII digits, however long it is
 double digitsToNumber(const std::string& digits) {
     double value = 0;
@@ -1051,12 +1096,27 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
         size_t low = 1;
         size_t high = 0;
         size_t runEnd = 0;
+        // For each position, the end of the run of characters there
+        const std::vector<size_t>* runEnds = nullptr;
+        // The positions where the literal occurs
+        const std::vector<char>* occurrences = nullptr;
         std::vector<char> failed;     // by start position
         std::vector<char> visited;    // positions reached by a number in words
         std::vector<size_t> lowest;   // lowest end tried in a run, by its end
     };
+    std::unordered_map<std::string, std::vector<size_t>> runEnds;
+    std::unordered_map<std::string, std::vector<char>> occurrences;
     std::vector<Cursor> cursors(parts.size());
     for (size_t i = 0; i < parts.size(); i++) {
+        if (parts[i].kind == MatcherPart::Kind::LITERAL) {
+            const auto [it, added] = occurrences.try_emplace(parts[i].literal);
+            if (added) it->second = findOccurrences(text, parts[i].literal);
+            cursors[i].occurrences = &it->second;
+        } else if (parts[i].kind != MatcherPart::Kind::WORDS) {
+            const auto [it, added] = runEnds.try_emplace(parts[i].chars);
+            if (added) it->second = findRunEnds(text, parts[i].chars);
+            cursors[i].runEnds = &it->second;
+        }
         cursors[i].failed.resize(length + 1);
         if (parts[i].kind == MatcherPart::Kind::WORDS) {
             cursors[i].visited.resize(length + 1);
@@ -1064,11 +1124,6 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
             cursors[i].lowest.resize(length + 1, length + 1);
         }
     }
-
-    const auto endOfRun = [&](const std::string& chars, size_t pos) {
-        const size_t end = text.find_first_not_of(chars, pos);
-        return end == std::string::npos ? length : end;
-    };
 
     // Finds the positions where a number in words can end
     const auto startWords = [&](Cursor& cursor) {
@@ -1103,7 +1158,7 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
         cursor.high = 0;
 
         if (part.kind == MatcherPart::Kind::LITERAL) {
-            if (text.compare(pos, part.literal.length(), part.literal) == 0) {
+            if ((*cursor.occurrences)[pos]) {
                 cursor.ends.push_back(pos + part.literal.length());
             }
             return;
@@ -1129,7 +1184,7 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
             }
             from++;
             if (!part.separator.empty()) {
-                const size_t head = endOfRun(part.chars, from);
+                const size_t head = (*cursor.runEnds)[from];
                 if (head == from ||
                     text.compare(head, part.separator.length(),
                                  part.separator) != 0) {
@@ -1138,7 +1193,7 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
                 from = head + part.separator.length();
             }
         }
-        size_t end = endOfRun(part.chars, from);
+        size_t end = (*cursor.runEnds)[from];
         if (end == from) return;
         if (part.width != 0) {
             if (part.width < 0 ||
@@ -1165,7 +1220,7 @@ std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
             }
         }
         if (part.minutes && end + 3 <= length && text[end] == ':' &&
-            endOfRun(kDigits, end + 1) >= end + 3) {
+            (*cursor.runEnds)[end + 1] >= end + 3) {
             // The minutes are tried before the hours on their own
             cursor.ends.push_back(end + 3);
         }
@@ -1514,9 +1569,15 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
 int64_t DateTimeUtils::parseWidth(const std::string& wm) {
     if (wm.empty() || wm == "*") {
         return -1;
-    } else {
-        return std::stoi(wm);
     }
+    // A large width would produce a long string from a small expression
+    const size_t digit = wm.find_first_not_of('0');
+    if (wm.find_first_not_of(kDigits) == std::string::npos &&
+        digit != std::string::npos &&
+        (wm.length() - digit > 3 || std::stoi(wm.substr(digit)) > 100)) {
+        throw JException("D3142", 0, wm);
+    }
+    return std::stoi(wm);
 }
 
 std::string DateTimeUtils::formatComponent(int64_t millis,
@@ -1832,16 +1893,10 @@ int64_t DateTimeUtils::getRegularRepeat(
         factor = std::gcd(factor, indexes[i]);
     }
 
-    // Check if all positions are multiples of the factor
+    // Check that there is a separator at every multiple of the factor
+    const std::unordered_set<int64_t> positions(indexes.begin(), indexes.end());
     for (int64_t index = 1; index <= static_cast<int64_t>(indexes.size()); index++) {
-        bool found = false;
-        for (int64_t pos : indexes) {
-            if (pos == index * factor) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (positions.count(index * factor) == 0) {
             return 0;
         }
     }

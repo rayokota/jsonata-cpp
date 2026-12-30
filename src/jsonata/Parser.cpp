@@ -22,6 +22,7 @@
 #include <sstream>
 
 #include "jsonata/Utils.h"
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -144,7 +145,7 @@ std::shared_ptr<Parser::Symbol> Parser::Terminal::create() {
 }
 
 std::string Parser::Symbol::toString() const {
-    std::ostringstream oss;
+    ClassicOStringStream oss;
     oss << "Symbol{id='" << id << "', type='" << type << "', value=";
     try {
         if (value.has_value()) {

@@ -35,6 +35,7 @@
 
 #include "jsonata/JException.h"
 #include "jsonata/utils/Constants.h"
+#include "../ClassicLocale.h"
 
 namespace jsonata {
 namespace utils {
@@ -98,17 +99,17 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValues() {
     std::unordered_map<std::string, int64_t> values;
     for (size_t i = 0; i < few.size(); i++) {
         std::string lword = few[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < ordinals.size(); i++) {
         std::string lword = ordinals[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < decades.size(); i++) {
         std::string lword = decades[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = (static_cast<int64_t>(i) + 2) * 10;
         values[lword.substr(0, lword.length() - 1) + "ieth"] = values[lword];
     }
@@ -116,7 +117,7 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValues() {
     values["hundreth"] = 100;
     for (size_t i = 0; i < magnitudes.size(); i++) {
         std::string lword = magnitudes[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         int64_t val = static_cast<int64_t>(std::pow(10, (i + 1) * 3));
         values[lword] = val;
         values[lword + "th"] = val;
@@ -128,17 +129,17 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValuesLong() {
     std::unordered_map<std::string, int64_t> values;
     for (size_t i = 0; i < few.size(); i++) {
         std::string lword = few[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < ordinals.size(); i++) {
         std::string lword = ordinals[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < decades.size(); i++) {
         std::string lword = decades[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>((i + 2) * 10);
         values[lword.substr(0, lword.length() - 1) + "ieth"] = values[lword];
     }
@@ -146,7 +147,7 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValuesLong() {
     values["hundreth"] = 100L;
     for (size_t i = 0; i < magnitudes.size(); i++) {
         std::string lword = magnitudes[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         int64_t val = static_cast<int64_t>(std::pow(10, (i + 1) * 3));
         values[lword] = val;
         values[lword + "th"] = val;
@@ -256,7 +257,8 @@ std::string DateTimeUtils::lookup(double num, bool prev, bool ord) {
 }
 
 int64_t DateTimeUtils::wordsToNumber(const std::string& text) {
-    std::regex regex(R"(,\s|\sand\s|[\s\-])");
+    static const std::regex regex =
+        classicRegex(R"(,\s|\sand\s|[\s\-])");
     std::sregex_token_iterator iter(text.begin(), text.end(), regex, -1);
     std::sregex_token_iterator end;
 
@@ -547,7 +549,7 @@ static constexpr double kMaxRoman = 1e7;
 // value is a non-negative, integral double. Renders it without scientific
 // notation or a fractional part.
 static std::string toPlainDigits(double value) {
-    std::ostringstream oss;
+    ClassicOStringStream oss;
     oss << std::fixed << std::setprecision(0) << value;
     return oss.str();
 }
@@ -573,19 +575,16 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
             }
             formattedInteger = decimalToRoman(static_cast<int64_t>(value));
             if (format.case_type == TCase::UPPER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::toupper);
+                formattedInteger = toAsciiUpper(std::move(formattedInteger));
             }
             break;
 
         case Formats::WORDS:
             formattedInteger = numberToWords(value, format.ordinal);
             if (format.case_type == TCase::UPPER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::toupper);
+                formattedInteger = toAsciiUpper(std::move(formattedInteger));
             } else if (format.case_type == TCase::LOWER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::tolower);
+                formattedInteger = toAsciiLower(std::move(formattedInteger));
             }
             break;
 
@@ -762,21 +761,6 @@ constexpr double kMillisInADay = 86400000.0;
 const std::string kDigits = "0123456789";
 const std::string kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const std::string kRomanDigits = "MDCLXVI";
-
-// Timestamps are matched in any case (ASCII letters only)
-std::string toAsciiUpper(std::string text) {
-    for (char& c : text) {
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    }
-    return text;
-}
-
-std::string toAsciiLower(std::string text) {
-    for (char& c : text) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return text;
-}
 
 bool isAsciiSpace(char c) {
     return c == ' ' || (c >= '\t' && c <= '\r');
@@ -1647,17 +1631,14 @@ std::string DateTimeUtils::formatComponent(int64_t millis,
                                  std::string(1, markerSpec.component));
             }
             if (markerSpec.names == TCase::UPPER) {
-                std::transform(componentValue.begin(), componentValue.end(),
-                               componentValue.begin(), ::toupper);
+                componentValue = toAsciiUpper(std::move(componentValue));
             } else if (markerSpec.names == TCase::LOWER) {
-                std::transform(componentValue.begin(), componentValue.end(),
-                               componentValue.begin(), ::tolower);
+                componentValue = toAsciiLower(std::move(componentValue));
             } else if (markerSpec.names == TCase::TITLE) {
                 // Title case: First letter uppercase, rest lowercase
                 if (!componentValue.empty()) {
-                    std::transform(componentValue.begin(), componentValue.end(),
-                                   componentValue.begin(), ::tolower);
-                    componentValue[0] = std::toupper(componentValue[0]);
+                    componentValue = toAsciiLower(std::move(componentValue));
+                    componentValue[0] = toAsciiUpper(componentValue[0]);
                 }
             }
             if (markerSpec.width.second != -1 &&
@@ -1729,8 +1710,7 @@ std::string DateTimeUtils::formatComponent(int64_t millis,
         // getDateTimeFragment() always returns am/pm lower case so check for
         // UPPER here
         if (markerSpec.hasNameFormatting && markerSpec.names == TCase::UPPER) {
-            std::transform(componentValue.begin(), componentValue.end(),
-                           componentValue.begin(), ::toupper);
+            componentValue = toAsciiUpper(std::move(componentValue));
         }
     }
 

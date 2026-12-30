@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 #include <regex>
 #include <sstream>
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -266,7 +267,7 @@ std::string argToString(const std::any& arg) {
         return std::any_cast<const char*>(arg);
     }
     if (type == typeid(double)) {
-        std::ostringstream oss;
+        ClassicOStringStream oss;
         oss << std::setprecision(15) << std::any_cast<double>(arg);
         return oss.str();
     }
@@ -363,7 +364,7 @@ std::string JException::generateMessage(const std::string& error,
     auto it = errorCodes.find(error);
     if (it == errorCodes.end()) {
         // Unknown error code fallback
-        std::ostringstream oss;
+        ClassicOStringStream oss;
         oss << "JSONataException " << error;
         if (details) {
             oss << " {code=unknown position=" << location
@@ -412,7 +413,7 @@ std::string JException::generateMessage(const std::string& error,
     }
 
     if (details) {
-        std::ostringstream oss;
+        ClassicOStringStream oss;
         oss << formatted << " {code=" << error;
         if (location >= 0) {
             oss << " position=" << location;

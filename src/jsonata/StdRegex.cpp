@@ -16,6 +16,7 @@
  * limitations under the License.
  */
 #include "jsonata/StdRegex.h"
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -36,7 +37,7 @@ std::regex_constants::syntax_option_type toSyntaxOptions(RegexFlags flags) {
 }  // namespace
 
 StdRegex::StdRegex(const std::string& pattern, RegexFlags flags)
-    : regex_(pattern, toSyntaxOptions(flags)) {}
+    : regex_(classicRegex(pattern, toSyntaxOptions(flags))) {}
 
 RegexMatch StdRegex::toRegexMatch(const std::smatch& m) {
     RegexMatch result;

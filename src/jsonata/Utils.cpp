@@ -24,6 +24,7 @@
 #include "jsonata/Functions.h"  // For Functions::isLambda in Utils::type
 #include "jsonata/JException.h"
 #include "jsonata/Jsonata.h"  // For JFunction definition
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -499,7 +500,7 @@ void Utils::quote(const std::string& string, std::ostringstream& w) {
                 // check the first two conditions
                 if (c < ' ' || (uc >= 0x80 && uc < 0xa0)) {
                     w << "\\u";
-                    std::ostringstream hex;
+                    ClassicOStringStream hex;
                     hex << std::hex << std::uppercase
                         << static_cast<uint32_t>(uc);
                     std::string hhhh = hex.str();

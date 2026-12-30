@@ -2085,6 +2085,15 @@ std::any Jsonata::evaluateParent(std::shared_ptr<Parser::Symbol> expr,
     return std::any{};
 }
 
+// The index that a number stands for: it is rounded down, also if it is negative
+static int64_t toIndex(const std::any& number) {
+    if (number.type() != typeid(double)) return Utils::toLong(number);
+    // Larger numbers are not in any array, and may not fit in an int64_t
+    constexpr double limit = 1e15;
+    const double value = std::floor(std::any_cast<double>(number));
+    return static_cast<int64_t>(std::max(-limit, std::min(limit, value)));
+}
+
 std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
                                  const std::any& input,
                                  std::shared_ptr<Frame> environment) {
@@ -2115,7 +2124,7 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
             if (!Utils::isNumber(predicate->value)) {
                 return std::any{};  // Invalid predicate type
             }
-            int64_t index = Utils::toLong(predicate->value);
+            int64_t index = toIndex(predicate->value);
 
             // Java: if (index < 0) index = ((List)input).size() + index;
             if (index < 0) {
@@ -2182,8 +2191,7 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
                 try {
                     auto numArray = Utils::arrayify(res);
                     for (const auto& ires : numArray) {
-                        // round it down (following Java logic)
-                        int64_t ii = Utils::toLong(ires);
+                        int64_t ii = toIndex(ires);
 
                         if (ii < 0) {
                             // count in from end of array

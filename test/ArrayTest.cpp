@@ -98,4 +98,18 @@ TEST_F(ArrayTest, testAssertCustomMessage) {
     }
 }
 
+TEST_F(ArrayTest, fractionalIndex) {
+    // Rounded down, also if negative
+    const auto data = nlohmann::ordered_json::parse("[1, 2, 3]");
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$[0.9]", "1"},      {"$[-0.5]", "3"},
+        {"$[-1.5]", "2"},     {"$[[-0.5, -1.5]]", "[2,3]"},
+        {"$[1 - 1.5]", "3"}, {"$[-3.5]", "null"},
+        {"$[1e300]", "null"}, {"$[0 - 1e300]", "null"}};
+    for (const auto& [expression, expected] : cases) {
+        EXPECT_EQ(Jsonata(expression).evaluate(data).dump(), expected)
+            << expression;
+    }
+}
+
 } // namespace jsonata

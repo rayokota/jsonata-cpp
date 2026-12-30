@@ -409,6 +409,30 @@ TEST_F(DateTimeTest, testFromMillisWidthsAndBrackets) {
     }
 }
 
+TEST_F(DateTimeTest, testFromMillisRange) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"253402300799999", "9999-12-31T23:59:59.999Z"},
+        {"-30610224000000", "1000-01-01T00:00:00.000Z"},
+        {"-1", "1969-12-31T23:59:59.999Z"},
+        {"32503680000000", "3000-01-01T00:00:00.000Z"},
+        {"8640000000000000, '[Y]-[M01]-[D01] [W]'", "275760-09-13 37"},
+        {"-8640000000000000, '[Y]-[M01]-[D01]'", "-271821-04-20"}};
+    for (const auto& [args, expected] : cases) {
+        Jsonata expr("$fromMillis(" + args + ")");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), expected) << args;
+    }
+    // not valid dates
+    for (const std::string args :
+         {"8640000000000001", "-8640000000000001", "1e18", "-1e18", "1e20",
+          "-1e20", "8640000000000000, '[Y]', '+0100'"}) {
+        Jsonata expr("$fromMillis(" + args + ")");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << args;
+    }
+    // an invalid picture is still an error
+    EXPECT_THROW(Jsonata("$fromMillis(1e20, '[Y')").evaluate(nullptr),
+                 JException);
+}
+
 TEST_F(DateTimeTest, testToMillisOffsetSeparators) {
     const std::vector<std::tuple<std::string, std::string, long long>> cases = {
         {"+05.30", "[Z00.00]", 1521743400000LL},

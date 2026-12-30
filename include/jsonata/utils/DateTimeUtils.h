@@ -216,13 +216,13 @@ class DateTimeUtils {
         const std::vector<GroupingSeparator>& separators);
     static PictureFormat analyseDateTimePicture(const std::string& picture);
     static int64_t parseWidth(const std::string& wm);
-    static std::string formatComponent(
-        const std::chrono::system_clock::time_point& date,
-        const SpecPart& markerSpec, int64_t offsetHours, int64_t offsetMinutes);
+    static std::string formatComponent(int64_t millis,
+                                       const SpecPart& markerSpec,
+                                       int64_t offsetHours,
+                                       int64_t offsetMinutes);
     static std::string formatFractionalSeconds(int64_t millis,
                                                const SpecPart& markerSpec);
-    static std::string getDateTimeFragment(
-        const std::chrono::system_clock::time_point& date, char component);
+    static std::string getDateTimeFragment(int64_t millis, char component);
     static std::pair<int64_t, int64_t> fractionalSecondsDigits(
         const SpecPart& markerSpec);
     static MatcherPart createMatcherPart(const SpecPart& part);

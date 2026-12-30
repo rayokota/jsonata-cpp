@@ -1692,7 +1692,11 @@ Functions::getFunctionRegistry() {
                                [](const Utils::JList& args) -> std::any {
                                    if (args.empty() || !isNumber(args[0]))
                                        return std::any();
-                                   int64_t millis = Utils::toLong(args[0]);
+                                   // Limited to what fits in an integer. The
+                                   // range of valid dates is smaller.
+                                   const int64_t millis = static_cast<int64_t>(
+                                       std::clamp(Utils::toDouble(args[0]),
+                                                  -9e15, 9e15));
                                    std::string picture =
                                        (args.size() >= 2 && isString(args[1]))
                                            ? std::any_cast<std::string>(args[1])

@@ -714,6 +714,10 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     return formattedInteger;
 }
 
+// The last date in JavaScript, in milliseconds since the epoch. The first is its
+// negative.
+static constexpr int64_t kMaxMillis = 8640000000000000;
+
 // Placeholder for date/time methods
 std::string DateTimeUtils::formatDateTime(int64_t millis,
                                           const std::string& picture,
@@ -750,10 +754,13 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
     }
 
     int64_t offsetMillis = (60 * offsetHours + offsetMinutes) * 60 * 1000;
-    // Port Java: LocalDateTime.ofInstant(Instant.ofEpochMilli(millis +
-    // offsetMillis), ZoneOffset.UTC)
-    auto dateTime = std::chrono::system_clock::time_point(
-        std::chrono::milliseconds(millis + offsetMillis));
+    // The same range as Date in JavaScript, with and without the offset
+    for (const int64_t offset : {int64_t{0}, offsetMillis}) {
+        if (millis > kMaxMillis - offset || millis < -kMaxMillis - offset) {
+            throw std::runtime_error("Invalid date");
+        }
+    }
+    const int64_t localMillis = millis + offsetMillis;
 
     std::string result = "";
     for (const SpecPart& part : formatSpec.parts) {
@@ -762,7 +769,7 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
 
         } else {
             std::string componentResult =
-                formatComponent(dateTime, part, offsetHours, offsetMinutes);
+                formatComponent(localMillis, part, offsetHours, offsetMinutes);
             result += componentResult;
         }
     }
@@ -844,7 +851,8 @@ double dateToMillis(double year, double month, double day, double hour,
         static_cast<double>(timegm_utc(&firstOfMonth)) * 1000.0 +
         (day - 1) * kMillisInADay + hour * 3600000.0 + minute * 60000.0 +
         second * 1000.0 + millis;
-    return std::abs(result) <= 8.64e15 ? result : kNotANumber;
+    return std::abs(result) <= static_cast<double>(kMaxMillis) ? result
+                                                               : kNotANumber;
 }
 
 }  // namespace
@@ -1301,7 +1309,9 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
                     : dateD ? "XWF"
                             : "YMD") +
         (timeB ? "Phmsf" : "Hmsf");
-    const auto now = std::chrono::system_clock::now();
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
     bool startSpecified = false;
     bool endSpecified = false;
     for (const char name : names) {
@@ -1550,13 +1560,14 @@ int64_t DateTimeUtils::parseWidth(const std::string& wm) {
     }
 }
 
-std::string DateTimeUtils::formatComponent(
-    const std::chrono::system_clock::time_point& date,
-    const SpecPart& markerSpec, int64_t offsetHours, int64_t offsetMinutes) {
+std::string DateTimeUtils::formatComponent(int64_t millis,
+                                           const SpecPart& markerSpec,
+                                           int64_t offsetHours,
+                                           int64_t offsetMinutes) {
     // Port exact Java implementation from DateTimeUtils.java formatComponent
     // method (line 803)
     std::string componentValue =
-        getDateTimeFragment(date, markerSpec.component);
+        getDateTimeFragment(millis, markerSpec.component);
 
     // Apply year truncation if markerSpec.n is set (Java logic)
     if (markerSpec.component == 'Y' && markerSpec.n > 0 &&
@@ -1733,27 +1744,28 @@ std::string DateTimeUtils::formatFractionalSeconds(int64_t millis,
     return result;
 }
 
-std::string DateTimeUtils::getDateTimeFragment(
-    const std::chrono::system_clock::time_point& date, char component) {
-    // Convert time_point64_t to tm for easier date calculations. Round down to
-    // the second, so that the milliseconds are not negative before 1970.
-    const auto seconds = std::chrono::floor<std::chrono::seconds>(date);
-    std::time_t time_t_date = std::chrono::system_clock::to_time_t(seconds);
-    // Copy the result: gmtime reuses its buffer
-    const std::tm tm_copy = *std::gmtime(&time_t_date);
-    const std::tm* tm_date = &tm_copy;
+std::string DateTimeUtils::getDateTimeFragment(int64_t millis, char component) {
+    // Round down to the second, so that the milliseconds are not negative before
+    // 1970. This doesn't use system_clock, whose range is only 1677 to 2262 if
+    // it counts nanoseconds, or gmtime, which fails before 1970 on Windows.
+    int64_t millisOfSecond = millis % 1000;
+    if (millisOfSecond < 0) millisOfSecond += 1000;
+    const int64_t seconds = (millis - millisOfSecond) / 1000;
+    const int64_t days = seconds / 86400;
+    std::tm date = {};
+    date.tm_year = 70;
+    date.tm_mday = 1 + static_cast<int>(days);
+    date.tm_sec = static_cast<int>(seconds - days * 86400);
+    timegm_utc(&date);  // normalizes the fields
+    const std::tm* tm_date = &date;
 
     // An ISO week belongs to the year and to the month of its Thursday
     auto thursdayOfWeek = [&]() {
-        const int isoDay = tm_date->tm_wday == 0 ? 7 : tm_date->tm_wday;
-        const std::time_t thursday = std::chrono::system_clock::to_time_t(
-            seconds + std::chrono::hours(24 * (4 - isoDay)));
-        return *std::gmtime(&thursday);
+        std::tm thursday = date;
+        thursday.tm_mday += 4 - (date.tm_wday == 0 ? 7 : date.tm_wday);
+        timegm_utc(&thursday);
+        return thursday;
     };
-
-    // Get milliseconds from time_point
-    auto millis =
-        std::chrono::duration_cast<std::chrono::milliseconds>(date - seconds);
 
     std::string componentValue = "";
     switch (component) {
@@ -1812,7 +1824,7 @@ std::string DateTimeUtils::getDateTimeFragment(
             componentValue = std::to_string(tm_date->tm_sec);
             break;
         case 'f':  // milliseconds (0-999)
-            componentValue = std::to_string(millis.count());
+            componentValue = std::to_string(millisOfSecond);
             break;
         case 'Z':
         case 'z':

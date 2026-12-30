@@ -400,10 +400,14 @@ std::string DateTimeUtils::decimalToLetters(int64_t value,
 }
 
 int64_t DateTimeUtils::lettersToDecimal(const std::string& letters, char aChar) {
+    // Leaves room for adding any char
+    constexpr int64_t limit = std::numeric_limits<int64_t>::max() / 26 - 256;
     int64_t decimal = 0;
-    for (size_t i = 0; i < letters.length(); i++) {
-        decimal += (letters[letters.length() - i - 1] - aChar + 1) *
-                   static_cast<int64_t>(std::pow(26, i));
+    for (const char letter : letters) {
+        if (decimal > limit || decimal < -limit) {
+            throw std::out_of_range("Too many letters: " + letters);
+        }
+        decimal = decimal * 26 + (letter - aChar + 1);
     }
     return decimal;
 }

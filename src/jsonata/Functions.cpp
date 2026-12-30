@@ -4913,11 +4913,13 @@ std::optional<int64_t> Functions::parseInteger(const std::string& value,
     }
 
     // Handle spreadsheet column formats
-    if (processedPicture == "a") {
-        return utils::DateTimeUtils::lettersToDecimal(value, 'a');
-    }
-    if (processedPicture == "A") {
-        return utils::DateTimeUtils::lettersToDecimal(value, 'A');
+    if (processedPicture == "a" || processedPicture == "A") {
+        try {
+            return utils::DateTimeUtils::lettersToDecimal(value,
+                                                          processedPicture[0]);
+        } catch (const std::out_of_range&) {
+            return std::nullopt;
+        }
     }
 
     // Handle Roman numeral formats

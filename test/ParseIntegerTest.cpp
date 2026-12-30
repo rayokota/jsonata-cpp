@@ -63,4 +63,18 @@ TEST_F(ParseIntegerTest, parseIntegerGroupingSeparators) {
     }
 }
 
+TEST_F(ParseIntegerTest, parseIntegerLetters) {
+    const std::vector<std::pair<std::string, long long>> cases = {
+        {"A", 1}, {"AB", 28}, {"ZZZ", 18278}, {"ZZZZZZZZZZZZ", 99246114928149462LL}};
+    for (const auto& c : cases) {
+        Jsonata expr("$parseInteger('" + c.first + "', 'A')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), c.second) << c.first;
+    }
+    // too large for an integer
+    for (const size_t length : {14, 15, 1000}) {
+        Jsonata expr("$parseInteger('" + std::string(length, 'z') + "', 'a')");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << length;
+    }
+}
+
 } // namespace jsonata

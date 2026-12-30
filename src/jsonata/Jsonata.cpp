@@ -31,16 +31,15 @@
 
 namespace jsonata {
 
-// Static member definitions
-std::shared_ptr<Frame> Jsonata::staticFrame_ = nullptr;
-
-// Initialize static frame on first use
+// Initialize static frame on first use. Several threads can do that at the same
+// time, so it must not be visible before it is complete.
 std::shared_ptr<Frame> Jsonata::getStaticFrame() {
-    if (!staticFrame_) {
-        staticFrame_ = std::make_shared<Frame>(nullptr);
-        initializeBuiltinFunctions(staticFrame_);
-    }
-    return staticFrame_;
+    static const std::shared_ptr<Frame> staticFrame = [] {
+        auto frame = std::make_shared<Frame>(nullptr);
+        initializeBuiltinFunctions(frame);
+        return frame;
+    }();
+    return staticFrame;
 }
 
 void Jsonata::initializeBuiltinFunctions(std::shared_ptr<Frame> frame) {

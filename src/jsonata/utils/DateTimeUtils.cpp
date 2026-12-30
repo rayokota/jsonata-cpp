@@ -696,16 +696,10 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
     }
 
     PictureFormat formatSpec("datetime");
-    static PictureFormat iso8601Spec(
-        "datetime");  // Static equivalent of Java's iso8601Spec
-    static bool iso8601SpecInitialized = false;
 
     if (picture.empty()) {
-        if (!iso8601SpecInitialized) {
-            iso8601Spec = analyseDateTimePicture(
-                "[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]");
-            iso8601SpecInitialized = true;
-        }
+        static const PictureFormat iso8601Spec = analyseDateTimePicture(
+            "[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]");
         formatSpec = iso8601Spec;
     } else {
         formatSpec = analyseDateTimePicture(picture);

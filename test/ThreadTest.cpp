@@ -1,3 +1,5 @@
+#include <exception>
+#include <vector>
 #include <gtest/gtest.h>
 #include <jsonata/Jsonata.h>
 #include <nlohmann/json.hpp>
@@ -102,6 +104,31 @@ TEST_F(ThreadTest, testAddEnvAndInput) {
     int outerSum = outerFuture.get();
     EXPECT_EQ(outerSum, count);
     EXPECT_EQ(sum, 2 * count);
+}
+
+// The first use of the library sets up shared state. ctest runs each test in a
+// process of its own, so here that happens in several threads at the same time.
+TEST(ThreadFirstUseTest, firstUseInSeveralThreads) {
+    const size_t count = 8;
+    std::atomic<size_t> ready{0};
+    std::vector<std::string> results(count);
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < count; i++) {
+        threads.emplace_back([&, i] {
+            ready++;
+            while (ready < count) std::this_thread::yield();
+            try {
+                Jsonata expression("$fromMillis(0) & $formatInteger(5, 'w')");
+                results[i] = expression.evaluate(nullptr).dump();
+            } catch (const std::exception& e) {
+                results[i] = e.what();
+            }
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    for (const std::string& result : results) {
+        EXPECT_EQ(result, "\"1970-01-01T00:00:00.000Zfive\"");
+    }
 }
 
 } // namespace jsonata

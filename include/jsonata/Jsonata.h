@@ -303,7 +303,6 @@ class Jsonata {
     static bool boolize(const std::any& value);
 
   public:
-    static std::shared_ptr<Frame> staticFrame_;
     static std::shared_ptr<Frame> getStaticFrame();
     static void initializeBuiltinFunctions(std::shared_ptr<Frame> frame);
 

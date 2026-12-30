@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <regex>
 
@@ -31,16 +32,15 @@
 
 namespace jsonata {
 
-// Static member definitions
-std::shared_ptr<Frame> Jsonata::staticFrame_ = nullptr;
-
-// Initialize static frame on first use
+// Initialize static frame on first use. Several threads can do that at the same
+// time, so it must not be visible before it is complete.
 std::shared_ptr<Frame> Jsonata::getStaticFrame() {
-    if (!staticFrame_) {
-        staticFrame_ = std::make_shared<Frame>(nullptr);
-        initializeBuiltinFunctions(staticFrame_);
-    }
-    return staticFrame_;
+    static const std::shared_ptr<Frame> staticFrame = [] {
+        auto frame = std::make_shared<Frame>(nullptr);
+        initializeBuiltinFunctions(frame);
+        return frame;
+    }();
+    return staticFrame;
 }
 
 void Jsonata::initializeBuiltinFunctions(std::shared_ptr<Frame> frame) {
@@ -2235,26 +2235,24 @@ std::any Jsonata::evaluateBlock(std::shared_ptr<Parser::Symbol> expr,
     return result.has_value() ? result.value() : false;
 }
 
+// An int64_t, or a double if the number is too large for that, like a number in
+// an expression. get<int64_t>() would return it as a negative number.
+template <typename Json>
+static std::any integerToAny(const Json& j) {
+    if (j.is_number_unsigned()) {
+        const uint64_t number = j.template get<uint64_t>();
+        if (number > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            return static_cast<double>(number);
+        }
+    }
+    return j.template get<int64_t>();
+}
+
 /* static */ std::any Jsonata::orderedJsonToAny(
     const nlohmann::ordered_json& j) {
     if (j.is_null()) return std::any{};
     if (j.is_boolean()) return std::any(j.get<bool>());
-    if (j.is_number_integer()) {
-        // Preserve sign by using int64_t; for large unsigned, capture as
-        // uint64_t
-        int64_t si = 0;
-        try {
-            si = j.get<int64_t>();
-            return std::any(static_cast<int64_t>(si));
-        } catch (...) {
-        }
-        uint64_t ui = j.get<uint64_t>();
-        return std::any(static_cast<uint64_t>(ui));
-    }
-    if (j.is_number_unsigned()) {
-        uint64_t ui = j.get<uint64_t>();
-        return std::any(static_cast<uint64_t>(ui));
-    }
+    if (j.is_number_integer()) return integerToAny(j);
     if (j.is_number_float()) return std::any(j.get<double>());
     if (j.is_string()) return std::any(j.get<std::string>());
     if (j.is_array()) {
@@ -2348,20 +2346,7 @@ std::any Jsonata::evaluateBlock(std::shared_ptr<Parser::Symbol> expr,
 /* static */ std::any Jsonata::jsonToAny(const nlohmann::json& j) {
     if (j.is_null()) return std::any{};
     if (j.is_boolean()) return std::any(j.get<bool>());
-    if (j.is_number_integer()) {
-        int64_t si = 0;
-        try {
-            si = j.get<int64_t>();
-            return std::any(static_cast<int64_t>(si));
-        } catch (...) {
-        }
-        uint64_t ui = j.get<uint64_t>();
-        return std::any(static_cast<uint64_t>(ui));
-    }
-    if (j.is_number_unsigned()) {
-        uint64_t ui = j.get<uint64_t>();
-        return std::any(static_cast<uint64_t>(ui));
-    }
+    if (j.is_number_integer()) return integerToAny(j);
     if (j.is_number_float()) return std::any(j.get<double>());
     if (j.is_string()) return std::any(j.get<std::string>());
     if (j.is_array()) {
@@ -2461,17 +2446,10 @@ std::any Jsonata::evaluateBlock(std::shared_ptr<Parser::Symbol> expr,
             if (j.is_null()) return nlohmann::json();
             if (j.is_boolean()) return nlohmann::json(j.get<bool>());
             if (j.is_number_integer()) {
-                int64_t si = 0;
-                try {
-                    si = j.get<int64_t>();
-                    return nlohmann::json(static_cast<int64_t>(si));
-                } catch (...) {
-                }
-                uint64_t ui = j.get<uint64_t>();
-                return nlohmann::json(static_cast<uint64_t>(ui));
+                if (j.is_number_unsigned())
+                    return nlohmann::json(j.get<uint64_t>());
+                return nlohmann::json(j.get<int64_t>());
             }
-            if (j.is_number_unsigned())
-                return nlohmann::json(j.get<uint64_t>());
             if (j.is_number_float())
                 return nlohmann::json(j.get<double>());
             if (j.is_string())
@@ -3244,9 +3222,9 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                                 return {};
                             }
                         };
-                        auto la = toList(a);
-                        auto lb = toList(b);
-                        if (!la.empty() || !lb.empty()) {
+                        if (Utils::isArray(a) && Utils::isArray(b)) {
+                            auto la = toList(a);
+                            auto lb = toList(b);
                             if (la.size() != lb.size()) return false;
                             for (size_t i = 0; i < la.size(); ++i) {
                                 if (!deepEqualsAny(la[i], lb[i])) return false;
@@ -3620,8 +3598,8 @@ std::any Jsonata::evaluateStep(std::shared_ptr<Parser::Symbol> expr,
     if (lastStep && result.size() == 1 && Utils::isArray(result[0]) &&
         !Utils::isSequence(result[0])) {
         // Special case for last step with single array result
-        auto vec = Utils::arrayify(result[0]);
-        resultSequence = vec;
+        // It is a value and not a sequence, so it is kept even if it is empty
+        return Utils::arrayify(result[0]);
     } else {
         // Flatten the sequence
         for (const auto& res : result) {

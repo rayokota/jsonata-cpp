@@ -30,6 +30,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -37,6 +38,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -78,7 +80,8 @@ static inline std::optional<std::string> type(const std::any& value) {
 
 // Aggregation functions
 std::optional<double> Functions::sum(const Utils::JList& args) {
-    if (args.empty()) {
+    // undefined inputs always return undefined
+    if (args.empty() || !args[0].has_value()) {
         return std::nullopt;
     }
 
@@ -99,9 +102,6 @@ std::optional<double> Functions::sum(const Utils::JList& args) {
 
     // Use existing extractNumbers function
     auto numbers = extractNumbers(flatArgs);
-    if (numbers.empty()) {
-        return std::nullopt;
-    }
 
     double sum = 0.0;
     for (const auto& num : numbers) {
@@ -259,7 +259,7 @@ std::optional<std::string> Functions::string(const std::any& arg,
             }
         }
 
-        std::ostringstream os;
+        ClassicOStringStream os;
         stringifyInternal(os, arg, prettify);
         return os.str();
     }
@@ -279,7 +279,7 @@ std::optional<std::string> Functions::string(const std::any& arg,
         return str;
     }
 
-    std::ostringstream os;
+    ClassicOStringStream os;
     stringifyInternal(os, arg, prettify);
     return os.str();
 }
@@ -551,13 +551,13 @@ std::any Functions::distinct(const std::any& _arr) {
 // String manipulation functions
 std::optional<std::string> Functions::lowercase(const std::string& str) {
     std::string result = str;
-    std::transform(result.begin(), result.end(), result.begin(), ::tolower);
+    result = toAsciiLower(std::move(result));
     return result;
 }
 
 std::optional<std::string> Functions::uppercase(const std::string& str) {
     std::string result = str;
-    std::transform(result.begin(), result.end(), result.begin(), ::toupper);
+    result = toAsciiUpper(std::move(result));
     return result;
 }
 
@@ -674,7 +674,7 @@ std::optional<std::string> Functions::join(const Utils::JList& arr,
         return "";
     }
 
-    std::ostringstream os;
+    ClassicOStringStream os;
     for (size_t i = 0; i < arr.size(); ++i) {
         if (i > 0) {
             os << separator;
@@ -707,7 +707,7 @@ std::optional<double> Functions::round(double value, int64_t precision) {
     if (precision != 0) {
         // Shift the decimal place using string approach to avoid floating point
         // errors This mimics the JavaScript approach with scientific notation
-        std::ostringstream oss;
+        ClassicOStringStream oss;
         oss << std::scientific << std::setprecision(15) << value;
         std::string valueStr = oss.str();
 
@@ -723,7 +723,7 @@ std::optional<double> Functions::round(double value, int64_t precision) {
 
             // Reconstruct the shifted value
             std::string shiftedStr = mantissa + "e" + std::to_string(exponent);
-            result = std::stod(shiftedStr);
+            result = classicStod(shiftedStr);
         } else {
             // Fallback to simple multiplication
             double factor = std::pow(10.0, precision);
@@ -745,7 +745,7 @@ std::optional<double> Functions::round(double value, int64_t precision) {
 
     if (precision != 0) {
         // Shift back using the same approach
-        std::ostringstream oss;
+        ClassicOStringStream oss;
         oss << std::scientific << std::setprecision(15) << rounded;
         std::string roundedStr = oss.str();
 
@@ -762,7 +762,7 @@ std::optional<double> Functions::round(double value, int64_t precision) {
             // Reconstruct the shifted back value
             std::string shiftedBackStr =
                 mantissa + "e" + std::to_string(exponent);
-            result = std::stod(shiftedBackStr);
+            result = classicStod(shiftedBackStr);
         } else {
             // Fallback to simple division
             double factor = std::pow(10.0, precision);
@@ -811,30 +811,37 @@ std::optional<std::string> Functions::formatBase(double value, int64_t radix) {
         throw JException("D3100", 0, radix);
     }
 
-    // Convert to long and then to string in the specified base
-    int64_t longValue = static_cast<int64_t>(*roundedValue);
+    const bool isNegative = *roundedValue < 0;
+    double number = std::abs(*roundedValue);
 
-    // Handle negative numbers
-    bool isNegative = longValue < 0;
-    if (isNegative) {
-        longValue = -longValue;
+    // Halve a number that is too large for an integer until it fits, which is
+    // exact, and double the digits as often
+    int64_t doublings = 0;
+    while (number >= 0x1p63) {
+        number /= 2;
+        doublings++;
     }
 
-    std::string result;
-    if (longValue == 0) {
-        result = "0";
-    } else {
-        const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-        while (longValue > 0) {
-            result = digits[longValue % radix] + result;
-            longValue /= radix;
+    // The least significant digit comes first
+    std::vector<int64_t> digits;
+    for (int64_t rest = static_cast<int64_t>(number); rest > 0; rest /= radix) {
+        digits.push_back(rest % radix);
+    }
+    for (; doublings > 0; doublings--) {
+        int64_t carry = 0;
+        for (int64_t& digit : digits) {
+            const int64_t doubled = digit * 2 + carry;
+            digit = doubled % radix;
+            carry = doubled / radix;
         }
+        if (carry > 0) digits.push_back(carry);
     }
+    if (digits.empty()) return "0";
 
-    if (isNegative) {
-        result = "-" + result;
+    std::string result = isNegative ? "-" : "";
+    for (auto digit = digits.rbegin(); digit != digits.rend(); ++digit) {
+        result += "0123456789abcdefghijklmnopqrstuvwxyz"[*digit];
     }
-
     return result;
 }
 
@@ -1361,8 +1368,7 @@ Functions::getFunctionRegistry() {
                          return std::any();
                      auto value = std::any_cast<std::string>(args[0]);
                      auto picture = std::any_cast<std::string>(args[1]);
-                     auto result = parseInteger(value, picture);
-                     return result ? std::any(*result) : std::any();
+                     return parseInteger(value, picture);
                  },
                  "<s-s:n>")},
 
@@ -1692,7 +1698,11 @@ Functions::getFunctionRegistry() {
                                [](const Utils::JList& args) -> std::any {
                                    if (args.empty() || !isNumber(args[0]))
                                        return std::any();
-                                   int64_t millis = Utils::toLong(args[0]);
+                                   // Limited to what fits in an integer. The
+                                   // range of valid dates is smaller.
+                                   const int64_t millis = static_cast<int64_t>(
+                                       std::clamp(Utils::toDouble(args[0]),
+                                                  -9e15, 9e15));
                                    std::string picture =
                                        (args.size() >= 2 && isString(args[1]))
                                            ? std::any_cast<std::string>(args[1])
@@ -2966,7 +2976,7 @@ std::optional<double> Functions::number(const std::any& arg) {
 
             try {
                 size_t processed = 0;
-                double result = std::stod(str, &processed);
+                double result = classicStod(str, &processed);
 
                 // Check if the entire string was consumed (like Java
                 // Double.valueOf does)
@@ -3350,7 +3360,7 @@ std::string Functions::formatNumberWithPattern(double value,
     }
 
     // Format the number
-    std::ostringstream oss;
+    ClassicOStringStream oss;
 
     // Handle negative sign
     if (isNegative) {
@@ -3360,16 +3370,21 @@ std::string Functions::formatNumberWithPattern(double value,
     // Round the value to the required precision
     double multiplier = std::pow(10.0, maxFractionalDigits);
     double rounded = std::round(value * multiplier) / multiplier;
+    if (std::abs(value * multiplier) >= 0x1p53) {
+        // The number has no more digits than that, and rounding it could only
+        // change it
+        rounded = value;
+    }
 
     // Split into integer and fractional parts - handle large numbers properly
     int64_t integerValue;
     double fractionalValue;
 
     // Check if the number is too large for long long
-    if (rounded > static_cast<double>(LLONG_MAX) ||
+    if (rounded >= static_cast<double>(LLONG_MAX) ||
         rounded < static_cast<double>(LLONG_MIN)) {
         // For very large numbers, format as string
-        std::ostringstream tempOss;
+        ClassicOStringStream tempOss;
         tempOss << std::fixed << std::setprecision(0) << std::floor(rounded);
         std::string intStr = tempOss.str();
         fractionalValue = rounded - std::floor(rounded);
@@ -3432,7 +3447,7 @@ std::string Functions::formatNumberWithPattern(double value,
         // Get fractional digits
         std::string fracStr = "";
         if (fractionalValue > 0) {
-            std::ostringstream fracOss;
+            ClassicOStringStream fracOss;
             fracOss << std::fixed << std::setprecision(maxFractionalDigits)
                     << fractionalValue;
             std::string fracFull = fracOss.str();
@@ -3613,7 +3628,7 @@ std::string Functions::formatScientificNotation(double value,
         }
     }
 
-    std::ostringstream oss;
+    ClassicOStringStream oss;
 
     if (isNegative) {
         oss << symbols.minusSign;
@@ -3622,7 +3637,7 @@ std::string Functions::formatScientificNotation(double value,
     // Format mantissa with required precision
     if (integerDigits == 0) {
         // For patterns like ".00e0", format fractional part only
-        std::ostringstream fracOss;
+        ClassicOStringStream fracOss;
         fracOss << std::fixed << std::setprecision(fractionalDigits) << value;
         std::string valueStr = fracOss.str();
 
@@ -4315,7 +4330,7 @@ void Functions::checkUrl(const std::string& str,
 
 // Helper function to implement Java's URLEncoder.encode() behavior
 static std::string urlEncode(const std::string& str) {
-    std::ostringstream encoded;
+    ClassicOStringStream encoded;
 
     for (size_t i = 0; i < str.length();) {
         unsigned char byte = static_cast<unsigned char>(str[i]);
@@ -4681,36 +4696,27 @@ std::optional<std::string> Functions::decodeUrl(const std::string& str) {
 std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
                                                 const std::string& picture) {
     // Match Java implementation exactly from Functions.java line 2211
-    if (timestamp.empty()) {
+    if (timestamp.empty() && picture.empty()) {
         return std::nullopt;
     }
 
     if (picture.empty()) {
-        // Handle default parsing without picture (like Java does)
-        if (isNumericString(timestamp)) {
-            // Parse as year only (Java line 2218-2221)
-            try {
-                std::tm tm = {};
-                int64_t year = std::stol(timestamp);
-                tm.tm_year = year - 1900;
-                tm.tm_mon = 0;   // January
-                tm.tm_mday = 1;  // 1st
-                tm.tm_hour = 0;
-                tm.tm_min = 0;
-                tm.tm_sec = 0;
-
-                // Convert to UTC time
-                std::time_t time = timegm_utc(&tm);
-                return time * 1000L;
-            } catch (...) {
-                // Java throws ParseException which becomes D3110
-                throw JException("D3110", 0, timestamp);
-            }
+        // A missing month or day defaults to 01: 2020-02 or 2020T10:00:00Z
+        std::string completeTimestamp = timestamp;
+        static const std::regex partialDateRegex =
+            classicRegex(R"((\d{4})(-\d{2})?(?=T|$))");
+        std::smatch partialDate;
+        if (std::regex_search(timestamp, partialDate, partialDateRegex,
+                              std::regex_constants::match_continuous)) {
+            completeTimestamp =
+                partialDate[1].str() +
+                (partialDate[2].matched ? partialDate[2].str() : "-01") +
+                "-01" + partialDate.suffix().str();
         }
 
         try {
             // Try ISO 8601 parsing (Java line 2224-2229)
-            std::string processedTimestamp = timestamp;
+            std::string processedTimestamp = completeTimestamp;
 
             // Handle timezone format adjustment (Java line 2225-2228)
             size_t len = processedTimestamp.length();
@@ -4731,55 +4737,51 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             // Try OffsetDateTime.parse() equivalent (Java line 2229) - STRICT
             // ISO 8601
             std::tm tm = {};
-            std::istringstream ss(processedTimestamp);
+            ClassicIStringStream ss(processedTimestamp);
 
             // Only try strict ISO 8601 formats
             bool parsed = false;
             int64_t milliseconds = 0;
+            int64_t offsetMinutes = 0;
 
             // Try full ISO format with T: YYYY-MM-DDTHH:MM:SS[.sss][Z|±HH:MM]
             if (processedTimestamp.find('T') != std::string::npos) {
-                // Try parsing with milliseconds first
-                std::string timestampForParsing = processedTimestamp;
-
-                // Extract milliseconds if present
-                size_t dotPos = timestampForParsing.find('.');
-                if (dotPos != std::string::npos) {
-                    size_t endOfMillis = dotPos + 1;
-                    while (endOfMillis < timestampForParsing.length() &&
-                           std::isdigit(timestampForParsing[endOfMillis])) {
-                        endOfMillis++;
-                    }
-
-                    if (endOfMillis > dotPos + 1) {
-                        std::string millisStr = timestampForParsing.substr(
-                            dotPos + 1, endOfMillis - dotPos - 1);
-                        // Pad or truncate to 3 digits
-                        if (millisStr.length() < 3) {
-                            millisStr +=
-                                std::string(3 - millisStr.length(), '0');
-                        } else if (millisStr.length() > 3) {
-                            millisStr = millisStr.substr(0, 3);
-                        }
-                        milliseconds = std::stoi(millisStr);
-
-                        // Remove milliseconds from timestamp for std::get_time
-                        timestampForParsing =
-                            timestampForParsing.substr(0, dotPos) +
-                            timestampForParsing.substr(endOfMillis);
-                    }
-                }
-
-                // Parse without milliseconds
-                std::istringstream ss2(timestampForParsing);
+                ClassicIStringStream ss2(processedTimestamp);
                 ss2 >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
                 if (!ss2.fail()) {
-                    parsed = true;
+                    std::string rest;
+                    std::getline(ss2, rest);
+
+                    // Fractional seconds: keep the first three digits. A '.'
+                    // without digits is left in place and rejected below.
+                    if (rest.length() > 1 && rest[0] == '.' &&
+                        std::isdigit(static_cast<unsigned char>(rest[1]))) {
+                        size_t end = rest.find_first_not_of("0123456789", 1);
+                        if (end == std::string::npos) end = rest.length();
+                        std::string millisStr = rest.substr(1, end - 1);
+                        millisStr.resize(3, '0');
+                        milliseconds = std::stoi(millisStr);
+                        rest = rest.substr(end);
+                    }
+
+                    // Only a UTC offset may follow: "Z", +HH or
+                    // +HH:MM (+HHMM was rewritten above), at most 18 hours as
+                    // in Java's ZoneOffset. Anything else is not ISO 8601.
+                    static const std::regex offsetRegex = classicRegex(
+                        R"([+-](?:(?:0\d|1[0-7])(?::[0-5]\d)?|18(?::00)?))");
+                    if (rest.empty() || rest == "Z" || rest == "z") {
+                        parsed = true;
+                    } else if (std::regex_match(rest, offsetRegex)) {
+                        offsetMinutes =
+                            utils::DateTimeUtils::parseOffsetMinutes(rest);
+                        parsed = true;
+                    }
                 }
             }
 
             if (parsed) {
-                return timegm_utc(&tm) * 1000L + milliseconds;
+                return timegm_utc(&tm) * 1000L + milliseconds -
+                       offsetMinutes * 60 * 1000L;
             }
 
         } catch (...) {
@@ -4791,9 +4793,10 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             // Try date only format (Java line 2233-2234): LocalDate.parse with
             // yyyy-MM-dd
             std::tm tm = {};
-            std::istringstream ss(timestamp);
+            ClassicIStringStream ss(completeTimestamp);
             ss >> std::get_time(&tm, "%Y-%m-%d");
-            if (!ss.fail()) {
+            // get_time can succeed at the end of the input without a day
+            if (!ss.fail() && tm.tm_mday != 0) {
                 // Ensure we only parsed exactly the date format with no extra
                 // characters
                 std::string remaining;
@@ -4813,9 +4816,9 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             // YYYY-MM-DDTHH:MM:SS It does NOT accept formats with spaces or
             // non-ISO formats
             std::tm tm = {};
-            std::istringstream ss(timestamp);
+            ClassicIStringStream ss(timestamp);
             ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
-            if (!ss.fail()) {
+            if (!ss.fail() && tm.tm_mday != 0) {
                 // Ensure we only parsed exactly the ISO format with no extra
                 // characters
                 std::string remaining;
@@ -4839,21 +4842,9 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             int64_t result =
                 utils::DateTimeUtils::parseDateTime(timestamp, picture);
             return result;
-        } catch (const JException& e) {
-            // Check the error code to distinguish format validation errors from
-            // parsing failures
-            std::string errorCode = e.getError();
-
-            // Format validation errors should bubble up (D3132, D3133, D3136,
-            // etc.)
-            if (errorCode == "D3132" || errorCode == "D3133" ||
-                errorCode == "D3136" || errorCode == "D3110") {
-                throw;
-            }
-
-            // General parsing failures should return null (matching Java line
-            // 967-968)
-            return std::nullopt;
+        } catch (const JException&) {
+            // An invalid picture is an error, whatever the timestamp is
+            throw;
         } catch (...) {
             // Non-JException parsing failures should return null
             return std::nullopt;
@@ -4887,17 +4878,30 @@ std::optional<std::string> Functions::formatInteger(
     }
 }
 
-std::optional<int64_t> Functions::parseInteger(const std::string& value,
-                                            const std::string& picture) {
+// The integer that the text starts with: an int64_t, a double if it is too large
+// for that, or nothing if there is no integer
+static std::any parseLeadingInteger(const std::string& value) {
+    const std::string text = utils::DateTimeUtils::normalizeSpaces(value);
+    try {
+        return static_cast<int64_t>(std::stoll(text));
+    } catch (const std::out_of_range&) {
+        const size_t start = text.find_first_not_of(" \t\n\v\f\r");
+        const size_t end = text.find_first_not_of("0123456789", start + 1);
+        const double number =
+            classicStrtod(text.substr(start, end - start).c_str(), nullptr);
+        return std::isfinite(number) ? std::any(number) : std::any();
+    } catch (const std::invalid_argument&) {
+        return std::any();
+    }
+}
+
+std::any Functions::parseInteger(const std::string& value,
+                                 const std::string& picture) {
     // Match Java implementation exactly from Functions.java line 2297
 
     // Handle empty picture string by trying default decimal parsing
     if (picture.empty()) {
-        try {
-            return std::stol(value);
-        } catch (...) {
-            return std::nullopt;
-        }
+        return parseLeadingInteger(value);
     }
 
     // Handle picture string formats
@@ -4908,71 +4912,44 @@ std::optional<int64_t> Functions::parseInteger(const std::string& value,
         throw JException("D3130", 0);
     }
 
-    // Remove ordinal suffix ";o" if present
-    if (processedPicture.length() >= 2 &&
-        processedPicture.substr(processedPicture.length() - 2) == ";o") {
-        processedPicture =
-            processedPicture.substr(0, processedPicture.length() - 2);
-    }
+    // Remove the format modifier, such as ";o" or ";o(-er)"
+    processedPicture = processedPicture.substr(0, processedPicture.rfind(';'));
 
     // Handle spreadsheet column formats
-    if (processedPicture == "a") {
-        return utils::DateTimeUtils::lettersToDecimal(value, 'a');
-    }
-    if (processedPicture == "A") {
-        return utils::DateTimeUtils::lettersToDecimal(value, 'A');
+    if (processedPicture == "a" || processedPicture == "A") {
+        try {
+            return utils::DateTimeUtils::lettersToDecimal(value,
+                                                          processedPicture[0]);
+        } catch (const std::out_of_range&) {
+            return std::any();
+        }
     }
 
     // Handle Roman numeral formats
-    if (processedPicture == "i") {
-        std::string upperValue = value;
-        std::transform(upperValue.begin(), upperValue.end(), upperValue.begin(),
-                       ::toupper);
-        return utils::DateTimeUtils::romanToDecimal(upperValue);
-    }
-    if (processedPicture == "I") {
-        return utils::DateTimeUtils::romanToDecimal(value);
+    if (processedPicture == "i" || processedPicture == "I") {
+        std::string roman = value;
+        if (processedPicture == "i") {
+            roman = toAsciiUpper(std::move(roman));
+        }
+        if (roman.find_first_not_of("MDCLXVI") != std::string::npos) {
+            return std::any();
+        }
+        return utils::DateTimeUtils::romanToDecimal(roman);
     }
 
     // Handle word formats
-    if (processedPicture == "w") {
-        return utils::DateTimeUtils::wordsToLong(value);
-    }
-    if (processedPicture == "W" || processedPicture == "wW" ||
-        processedPicture == "Ww") {
-        std::string lowerValue = value;
-        std::transform(lowerValue.begin(), lowerValue.end(), lowerValue.begin(),
-                       ::tolower);
-        return utils::DateTimeUtils::wordsToLong(lowerValue);
+    if (processedPicture == "w" || processedPicture == "W" ||
+        processedPicture == "wW" || processedPicture == "Ww") {
+        const double number = utils::DateTimeUtils::parseWords(value);
+        if (!std::isfinite(number)) return std::any();
+        if (number >= 0x1p63) return number;
+        return static_cast<int64_t>(number);
     }
 
-    // Handle grouping separator replacement (colon to comma)
-    std::string processedValue = value;
-    std::string processedPictureForFormat = processedPicture;
-    if (processedPicture.find(':') != std::string::npos) {
-        std::replace(processedValue.begin(), processedValue.end(), ':', ',');
-        std::replace(processedPictureForFormat.begin(),
-                     processedPictureForFormat.end(), ':', ',');
-    }
-
-    // Handle decimal format patterns (simplified implementation)
-    // For basic patterns like "0", "000", "#,##0", etc.
-    try {
-        // Remove grouping separators from the value
-        std::string cleanValue = processedValue;
-        cleanValue.erase(std::remove(cleanValue.begin(), cleanValue.end(), ','),
-                         cleanValue.end());
-
-        if (cleanValue.empty()) {
-            // Java implementation returns null for parsing errors
-            return std::nullopt;
-        }
-
-        return std::stol(cleanValue);
-    } catch (...) {
-        // Java implementation returns null for parsing errors (line 2342)
-        return std::nullopt;
-    }
+    // Handle decimal patterns like "0", "000", "#,##0", etc.
+    const std::optional<std::string> digits =
+        utils::DateTimeUtils::toAsciiDigits(value, picture);
+    return parseLeadingInteger(digits ? *digits : value);
 }
 
 std::any Functions::functionEval(const std::string& expr,
@@ -5113,19 +5090,6 @@ Utils::JList Functions::match(const std::string& str,
 }
 
 // Helper function implementations
-
-bool Functions::isNumericString(const std::string& str) {
-    if (str.empty()) {
-        return false;
-    }
-
-    for (char c : str) {
-        if (!std::isdigit(c)) {
-            return false;
-        }
-    }
-    return true;
-}
 
 std::string Functions::substr(const std::string& str, int64_t start, int64_t length) {
     // Unicode-aware substring function matching Java's substr logic exactly
@@ -5456,9 +5420,10 @@ std::string Functions::encodeURI(const std::string& uri) {
     // Implements JavaScript-compatible encodeURI
     // Not encoded: A-Z a-z 0-9 ; , / ? : @ & = + $ - _ . ! ~ * ' ( ) #
 
-    std::ostringstream encoded;
+    ClassicOStringStream encoded;
     for (unsigned char c : uri) {
-        if (std::isalnum(c) || c == ';' || c == ',' || c == '/' || c == '?' ||
+        if ((c < 0x80 && std::isalnum(c)) || c == ';' || c == ',' || c == '/' ||
+            c == '?' ||
             c == ':' || c == '@' || c == '&' || c == '=' || c == '+' ||
             c == '$' || c == '-' || c == '_' || c == '.' || c == '!' ||
             c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' ||
@@ -5641,6 +5606,29 @@ std::string Functions::getFormattingCharacter(const std::string& value,
     return value;
 }
 
+// Format a number with more than 15 digits before the decimal point, padded with
+// zeros. As in jsonata-js, an integer keeps the digits needed to read the same
+// number back, and any other number is rounded to 15 digits.
+static std::string formatLargeNumber(double value) {
+    const bool isInteger = std::trunc(value) == value;
+    std::string text;
+    for (int digits = 15; digits <= 17; digits++) {
+        ClassicOStringStream oss;
+        oss << std::scientific << std::setprecision(digits - 1) << value;
+        text = oss.str();
+        if (!isInteger || classicStrtod(text.c_str(), nullptr) == value) break;
+    }
+
+    const size_t ePos = text.find('e');
+    const size_t exponent = std::stoul(text.substr(ePos + 1));
+    const std::string sign = value < 0 ? "-" : "";
+    std::string digits = text.substr(sign.length(), ePos - sign.length());
+    digits.erase(1, 1);  // the decimal point
+    // Any digits beyond the integer part are zeros
+    digits.resize(exponent + 1, '0');
+    return sign + digits;
+}
+
 // Format double using Java BigDecimal logic
 void Functions::formatDouble(std::ostringstream& os, double value) {
     // Java: BigDecimal bd = new BigDecimal((Double)arg, new MathContext(15));
@@ -5670,7 +5658,7 @@ void Functions::formatDouble(std::ostringstream& os, double value) {
 
     if (useScientific) {
         // Format in scientific notation with 15 significant digits like Java
-        std::ostringstream scientific;
+        ClassicOStringStream scientific;
         scientific << std::scientific << std::setprecision(14) << value;
         std::string result = scientific.str();
 
@@ -5725,6 +5713,13 @@ void Functions::formatDouble(std::ostringstream& os, double value) {
             return;
         }
 
+        // From here on, the number can have more than 15 integer digits, which
+        // must not be cut off
+        if (absValue >= 999999999999999.0) {
+            os << formatLargeNumber(value);
+            return;
+        }
+
         // Mimic Java BigDecimal behavior with MathContext(15) precision
         // This means at most 15 significant digits
 
@@ -5742,7 +5737,7 @@ void Functions::formatDouble(std::ostringstream& os, double value) {
         // Limit to reasonable precision to avoid overflow
         decimalPlaces = std::min(decimalPlaces, static_cast<int64_t>(50));
 
-        std::ostringstream temp;
+        ClassicOStringStream temp;
         temp << std::fixed << std::setprecision(decimalPlaces) << value;
         std::string result = temp.str();
 

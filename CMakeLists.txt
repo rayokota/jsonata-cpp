@@ -115,6 +115,8 @@ if(JSONATA_BUILD_TESTS)
         test/ErrorMessageTest.cpp
         test/FrameLifetimeTest.cpp
         test/FunctionNameTest.cpp
+        test/JsonInputTest.cpp
+        test/LocaleTest.cpp
         test/NullSafetyTest.cpp
         test/NumberTestSimplified.cpp
         test/ParseIntegerTest.cpp

@@ -26,14 +26,16 @@
 #include <jsonata/Utils.h>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <regex>
-#include <set>
 #include <sstream>
 #include <stack>
+#include <unordered_set>
 
 #include "jsonata/JException.h"
 #include "jsonata/utils/Constants.h"
+#include "../ClassicLocale.h"
 
 namespace jsonata {
 namespace utils {
@@ -97,17 +99,17 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValues() {
     std::unordered_map<std::string, int64_t> values;
     for (size_t i = 0; i < few.size(); i++) {
         std::string lword = few[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < ordinals.size(); i++) {
         std::string lword = ordinals[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < decades.size(); i++) {
         std::string lword = decades[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = (static_cast<int64_t>(i) + 2) * 10;
         values[lword.substr(0, lword.length() - 1) + "ieth"] = values[lword];
     }
@@ -115,7 +117,7 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValues() {
     values["hundreth"] = 100;
     for (size_t i = 0; i < magnitudes.size(); i++) {
         std::string lword = magnitudes[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         int64_t val = static_cast<int64_t>(std::pow(10, (i + 1) * 3));
         values[lword] = val;
         values[lword + "th"] = val;
@@ -127,17 +129,17 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValuesLong() {
     std::unordered_map<std::string, int64_t> values;
     for (size_t i = 0; i < few.size(); i++) {
         std::string lword = few[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < ordinals.size(); i++) {
         std::string lword = ordinals[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>(i);
     }
     for (size_t i = 0; i < decades.size(); i++) {
         std::string lword = decades[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         values[lword] = static_cast<int64_t>((i + 2) * 10);
         values[lword.substr(0, lword.length() - 1) + "ieth"] = values[lword];
     }
@@ -145,7 +147,7 @@ std::unordered_map<std::string, int64_t> DateTimeUtils::createWordValuesLong() {
     values["hundreth"] = 100L;
     for (size_t i = 0; i < magnitudes.size(); i++) {
         std::string lword = magnitudes[i];
-        std::transform(lword.begin(), lword.end(), lword.begin(), ::tolower);
+        lword = toAsciiLower(std::move(lword));
         int64_t val = static_cast<int64_t>(std::pow(10, (i + 1) * 3));
         values[lword] = val;
         values[lword + "th"] = val;
@@ -255,7 +257,8 @@ std::string DateTimeUtils::lookup(double num, bool prev, bool ord) {
 }
 
 int64_t DateTimeUtils::wordsToNumber(const std::string& text) {
-    std::regex regex(R"(,\s|\sand\s|[\s\-])");
+    static const std::regex regex =
+        classicRegex(R"(,\s|\sand\s|[\s\-])");
     std::sregex_token_iterator iter(text.begin(), text.end(), regex, -1);
     std::sregex_token_iterator end;
 
@@ -301,61 +304,14 @@ int64_t DateTimeUtils::wordsToNumber(const std::string& text) {
     return result;
 }
 
-int64_t DateTimeUtils::wordsToLong(const std::string& text) {
-    std::regex regex(R"(,\s|\sand\s|[\s\-])");
-    std::sregex_token_iterator iter(text.begin(), text.end(), regex, -1);
-    std::sregex_token_iterator end;
-
-    std::vector<std::string> parts;
-    for (; iter != end; ++iter) {
-        std::string part = *iter;
-        if (!part.empty()) {
-            parts.push_back(part);
-        }
-    }
-
-    std::vector<int64_t> values;
-    for (const auto& part : parts) {
-        auto it = wordValuesLong.find(part);
-        if (it != wordValuesLong.end()) {
-            values.push_back(it->second);
-        }
-    }
-
-    std::stack<int64_t> segs;
-    segs.push(0L);
-    for (int64_t value : values) {
-        if (value < 100) {
-            int64_t top = segs.top();
-            segs.pop();
-            if (top >= 1000) {
-                segs.push(top);
-                top = 0L;
-            }
-            segs.push(top + value);
-        } else {
-            int64_t top = segs.top();
-            segs.pop();
-            segs.push(top * value);
-        }
-    }
-
-    int64_t result = 0L;
-    while (!segs.empty()) {
-        result += segs.top();
-        segs.pop();
-    }
-    return result;
-}
-
 std::string DateTimeUtils::decimalToRoman(int64_t value) {
+    std::string roman;
     for (const auto& numeral : romanNumerals) {
-        if (value >= numeral.getValue()) {
-            return numeral.getLetters() +
-                   decimalToRoman(value - numeral.getValue());
+        for (; value >= numeral.getValue(); value -= numeral.getValue()) {
+            roman += numeral.getLetters();
         }
     }
-    return "";
+    return roman;
 }
 
 int64_t DateTimeUtils::romanToDecimal(const std::string& roman) {
@@ -377,33 +333,28 @@ int64_t DateTimeUtils::romanToDecimal(const std::string& roman) {
     return decimal;
 }
 
-std::string DateTimeUtils::decimalToLetters(int64_t value,
+// Operates on double, like the JS reference, for numbers beyond the int64 range
+std::string DateTimeUtils::decimalToLetters(double value,
                                             const std::string& aChar) {
-    // Match Java implementation exactly: Vector<String> letters = new
-    // Vector<>();
-    std::vector<std::string> letters;
-    char aCode = aChar[0];
-    while (value > 0) {
-        // Java: letters.insertElementAt(Character.toString((char) ((value - 1)
-        // % 26 + aCode)), 0);
-        letters.insert(
-            letters.begin(),
-            std::string(1, static_cast<char>((value - 1) % 26 + aCode)));
-        value = (value - 1) / 26;
+    std::string letters;
+    while (value > 0 && std::isfinite(value)) {
+        letters += static_cast<char>(
+            aChar[0] + static_cast<int>(std::fmod(value - 1, 26)));
+        value = std::floor((value - 1) / 26);
     }
-    // Java: return letters.stream().reduce("", (a, b) -> a + b);
-    std::string result;
-    for (const auto& letter : letters) {
-        result += letter;
-    }
-    return result;
+    std::reverse(letters.begin(), letters.end());
+    return letters;
 }
 
 int64_t DateTimeUtils::lettersToDecimal(const std::string& letters, char aChar) {
+    // Leaves room for adding any char
+    constexpr int64_t limit = std::numeric_limits<int64_t>::max() / 26 - 256;
     int64_t decimal = 0;
-    for (size_t i = 0; i < letters.length(); i++) {
-        decimal += (letters[letters.length() - i - 1] - aChar + 1) *
-                   static_cast<int64_t>(std::pow(26, i));
+    for (const char letter : letters) {
+        if (decimal > limit || decimal < -limit) {
+            throw std::out_of_range("Too many letters: " + letters);
+        }
+        decimal = decimal * 26 + (letter - aChar + 1);
     }
     return decimal;
 }
@@ -418,23 +369,55 @@ std::string DateTimeUtils::formatInteger(double value,
 // Helper function for padding strings
 std::string leftPad(const std::string& str, int64_t length,
                     const std::string& padChar) {
-    std::string result = str;
-    while (static_cast<int64_t>(result.length()) < length) {
-        result = padChar + result;
+    std::string padding;
+    while (static_cast<int64_t>(padding.length() + str.length()) < length) {
+        padding += padChar;
     }
-    return result;
+    return padding + str;
 }
 
-// Helper function to convert UTF-8 string to Unicode codepoints using utfcpp
+// Helper function to convert UTF-8 string to Unicode codepoints using utfcpp.
+// Invalid bytes are read as U+FFFD.
 std::vector<uint32_t> utf8ToCodepoints(const std::string& utf8str) {
+    std::string valid;
+    utf8::replace_invalid(utf8str.begin(), utf8str.end(),
+                          std::back_inserter(valid));
     std::vector<uint32_t> codepoints;
-    codepoints.reserve(utf8str.size());
+    codepoints.reserve(valid.size());
     for (auto it = utf8::unchecked::iterator<std::string::const_iterator>(
-             utf8str.begin());
-         it.base() != utf8str.end(); ++it) {
+             valid.begin());
+         it.base() != valid.end(); ++it) {
         codepoints.push_back(*it);
     }
     return codepoints;
+}
+
+std::optional<std::string> DateTimeUtils::toAsciiDigits(
+    const std::string& value, const std::string& picture) {
+    const Format format = analyseIntegerPicture(picture);
+    if (format.primary != Formats::DECIMAL) return std::nullopt;
+
+    std::vector<uint32_t> codepoints = utf8ToCodepoints(value);
+    if (format.ordinal) {
+        // Strip off the suffix, such as "th"
+        codepoints.resize(codepoints.size() - std::min<size_t>(
+                                                  codepoints.size(), 2));
+    }
+    std::unordered_set<std::string> separators;
+    for (const GroupingSeparator& separator : format.groupingSeparators) {
+        separators.insert(separator.character);
+    }
+    std::string result;
+    for (const uint32_t codepoint : codepoints) {
+        if (codepoint >= format.zeroCode && codepoint <= format.zeroCode + 9) {
+            result += static_cast<char>('0' + (codepoint - format.zeroCode));
+            continue;
+        }
+        std::string character;
+        utf8::unchecked::append(codepoint, std::back_inserter(character));
+        if (separators.count(character) == 0) result += character;
+    }
+    return result;
 }
 
 // Enhanced formatInteger with picture analysis
@@ -559,6 +542,18 @@ DateTimeUtils::Format DateTimeUtils::analyseIntegerPicture(
     return format;
 }
 
+// The largest number formatted in Roman numerals, as in the JS reference. Larger
+// numbers are formatted with digits.
+static constexpr double kMaxRoman = 1e7;
+
+// value is a non-negative, integral double. Renders it without scientific
+// notation or a fractional part.
+static std::string toPlainDigits(double value) {
+    ClassicOStringStream oss;
+    oss << std::fixed << std::setprecision(0) << value;
+    return oss.str();
+}
+
 std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     std::string formattedInteger = "";
     // Match the JS reference: value = Math.floor(value) before formatting.
@@ -569,37 +564,32 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     switch (format.primary) {
         case Formats::LETTERS:
             formattedInteger =
-                decimalToLetters(static_cast<int64_t>(value),
+                decimalToLetters(value,
                                  format.case_type == TCase::UPPER ? "A" : "a");
             break;
 
         case Formats::ROMAN:
+            if (value > kMaxRoman) {
+                formattedInteger = toPlainDigits(value);
+                break;
+            }
             formattedInteger = decimalToRoman(static_cast<int64_t>(value));
             if (format.case_type == TCase::UPPER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::toupper);
+                formattedInteger = toAsciiUpper(std::move(formattedInteger));
             }
             break;
 
         case Formats::WORDS:
             formattedInteger = numberToWords(value, format.ordinal);
             if (format.case_type == TCase::UPPER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::toupper);
+                formattedInteger = toAsciiUpper(std::move(formattedInteger));
             } else if (format.case_type == TCase::LOWER) {
-                std::transform(formattedInteger.begin(), formattedInteger.end(),
-                               formattedInteger.begin(), ::tolower);
+                formattedInteger = toAsciiLower(std::move(formattedInteger));
             }
             break;
 
         case Formats::DECIMAL: {
-            // value is a non-negative, integral double here; render it as a
-            // plain decimal string (no scientific notation, no fractional part).
-            {
-                std::ostringstream oss;
-                oss << std::fixed << std::setprecision(0) << value;
-                formattedInteger = oss.str();
-            }
+            formattedInteger = toPlainDigits(value);
 
             // Pad with zeros if needed
             int64_t padLength = format.mandatoryDigits -
@@ -607,24 +597,6 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
             if (padLength > 0) {
                 formattedInteger =
                     leftPad(formattedInteger, format.mandatoryDigits, "0");
-            }
-
-            // Handle different zero codes (Unicode digit groups)
-            if (format.zeroCode != 0x30) {
-                std::string result;
-                for (char c : formattedInteger) {
-                    if (c >= '0' && c <= '9') {
-                        // Convert ASCII digit to corresponding Unicode digit
-                        int64_t digitValue = c - '0';
-                        uint32_t unicodeDigit =
-                            static_cast<uint32_t>(format.zeroCode + digitValue);
-                        utf8::unchecked::append(unicodeDigit,
-                                                std::back_inserter(result));
-                    } else {
-                        result += c;
-                    }
-                }
-                formattedInteger = result;
             }
 
             // Add grouping separators
@@ -644,11 +616,29 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
                 for (const auto& separator : separators) {
                     int64_t pos = static_cast<int64_t>(formattedInteger.length()) -
                               separator.position;
-                    if (pos > 0 &&
-                        pos < static_cast<int64_t>(formattedInteger.length())) {
+                    if (pos > 0) {
                         formattedInteger.insert(pos, separator.character);
                     }
                 }
+            }
+
+            // Handle different zero codes (Unicode digit groups), after the
+            // separators because these digits are several bytes long
+            if (format.zeroCode != 0x30) {
+                std::string result;
+                for (char c : formattedInteger) {
+                    if (c >= '0' && c <= '9') {
+                        // Convert ASCII digit to corresponding Unicode digit
+                        int64_t digitValue = c - '0';
+                        uint32_t unicodeDigit =
+                            static_cast<uint32_t>(format.zeroCode + digitValue);
+                        utf8::unchecked::append(unicodeDigit,
+                                                std::back_inserter(result));
+                    } else {
+                        result += c;
+                    }
+                }
+                formattedInteger = result;
             }
 
             // Add ordinal suffix
@@ -681,6 +671,10 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     return formattedInteger;
 }
 
+// The last date in JavaScript, in milliseconds since the epoch. The first is its
+// negative.
+static constexpr int64_t kMaxMillis = 8640000000000000;
+
 // Placeholder for date/time methods
 std::string DateTimeUtils::formatDateTime(int64_t millis,
                                           const std::string& picture,
@@ -701,26 +695,23 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
     }
 
     PictureFormat formatSpec("datetime");
-    static PictureFormat iso8601Spec(
-        "datetime");  // Static equivalent of Java's iso8601Spec
-    static bool iso8601SpecInitialized = false;
 
     if (picture.empty()) {
-        if (!iso8601SpecInitialized) {
-            iso8601Spec = analyseDateTimePicture(
-                "[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]");
-            iso8601SpecInitialized = true;
-        }
+        static const PictureFormat iso8601Spec = analyseDateTimePicture(
+            "[Y0001]-[M01]-[D01]T[H01]:[m01]:[s01].[f001][Z01:01t]");
         formatSpec = iso8601Spec;
     } else {
         formatSpec = analyseDateTimePicture(picture);
     }
 
     int64_t offsetMillis = (60 * offsetHours + offsetMinutes) * 60 * 1000;
-    // Port Java: LocalDateTime.ofInstant(Instant.ofEpochMilli(millis +
-    // offsetMillis), ZoneOffset.UTC)
-    auto dateTime = std::chrono::system_clock::time_point(
-        std::chrono::milliseconds(millis + offsetMillis));
+    // The same range as Date in JavaScript, with and without the offset
+    for (const int64_t offset : {int64_t{0}, offsetMillis}) {
+        if (millis > kMaxMillis - offset || millis < -kMaxMillis - offset) {
+            throw std::runtime_error("Invalid date");
+        }
+    }
+    const int64_t localMillis = millis + offsetMillis;
 
     std::string result = "";
     for (const SpecPart& part : formatSpec.parts) {
@@ -729,7 +720,7 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
 
         } else {
             std::string componentResult =
-                formatComponent(dateTime, part, offsetHours, offsetMinutes);
+                formatComponent(localMillis, part, offsetHours, offsetMinutes);
             result += componentResult;
         }
     }
@@ -737,781 +728,667 @@ std::string DateTimeUtils::formatDateTime(int64_t millis,
     return result;
 }
 
-// Helper function to convert month names to numbers
-int64_t DateTimeUtils::monthNameToNumber(const std::string& monthName) {
-    static const std::unordered_map<std::string, int64_t> monthNames = {
-        {"january", 1},   {"february", 2}, {"march", 3},     {"april", 4},
-        {"may", 5},       {"june", 6},     {"july", 7},      {"august", 8},
-        {"september", 9}, {"october", 10}, {"november", 11}, {"december", 12}};
-
-    std::string lowerName = monthName;
-    std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
-                   ::tolower);
-
-    auto it = monthNames.find(lowerName);
-    if (it != monthNames.end()) {
-        return it->second;
+// Parses a signed UTC offset such as "-03:30", "+0530", "-05" or "+2" into
+// total minutes. The sign applies to the whole offset, so it also covers the
+// minutes (and hours that parse to zero, e.g. "-00:30").
+int64_t DateTimeUtils::parseOffsetMinutes(const std::string& offset) {
+    const int64_t sign = (!offset.empty() && offset[0] == '-') ? -1 : 1;
+    const std::string digits =
+        (!offset.empty() && (offset[0] == '-' || offset[0] == '+'))
+            ? offset.substr(1)
+            : offset;
+    int64_t hours = 0;
+    int64_t minutes = 0;
+    const size_t colon = digits.find(':');
+    if (colon != std::string::npos) {
+        hours = std::stoi(digits.substr(0, colon));
+        minutes = std::stoi(digits.substr(colon + 1));
+    } else if (digits.length() <= 2) {
+        hours = std::stoi(digits);
     } else {
-        throw std::runtime_error("Unknown month name: " + monthName);
+        // The last two digits are the minutes: 0530 or 530
+        hours = std::stoi(digits.substr(0, digits.length() - 2));
+        minutes = std::stoi(digits.substr(digits.length() - 2));
     }
+    return sign * (hours * 60 + minutes);
 }
 
-// Helper function to convert abbreviated month names to numbers
-int64_t DateTimeUtils::abbreviatedMonthNameToNumber(const std::string& monthName) {
-    static const std::unordered_map<std::string, int64_t> abbrevMonthNames = {
-        {"jan", 1}, {"feb", 2},  {"mar", 3},  {"apr", 4},
-        {"may", 5}, {"jun", 6},  {"jul", 7},  {"aug", 8},
-        {"sep", 9}, {"oct", 10}, {"nov", 11}, {"dec", 12}};
+namespace {
 
-    std::string lowerName = monthName;
-    std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
-                   ::tolower);
+constexpr double kNotANumber = std::numeric_limits<double>::quiet_NaN();
+constexpr double kMillisInADay = 86400000.0;
 
-    auto it = abbrevMonthNames.find(lowerName);
-    if (it != abbrevMonthNames.end()) {
-        return it->second;
-    } else {
-        throw std::runtime_error("Unknown abbreviated month name: " +
-                                 monthName);
+const std::string kDigits = "0123456789";
+const std::string kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const std::string kRomanDigits = "MDCLXVI";
+
+bool isAsciiSpace(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+// For each position in the text, the end of the run of the given characters that
+// starts there. It is found once for all positions, as finding it at each of them
+// could take time proportional to the square of the length.
+std::vector<size_t> findRunEnds(const std::string& text,
+                                const std::string& chars) {
+    std::vector<size_t> ends(text.length() + 1, text.length());
+    for (size_t i = text.length(); i-- > 0;) {
+        if (chars.find(text[i]) == std::string::npos) {
+            ends[i] = i;
+        } else {
+            ends[i] = ends[i + 1];
+        }
     }
+    return ends;
+}
+
+// The positions where the literal occurs in the text, found in a single pass
+// (Knuth-Morris-Pratt)
+std::vector<char> findOccurrences(const std::string& text,
+                                  const std::string& literal) {
+    std::vector<char> found(text.length() + 1);
+    if (literal.empty() || literal.length() > text.length()) return found;
+    // For each prefix of the literal, the length of its longest proper prefix
+    // that is also a suffix of it
+    std::vector<size_t> overlap(literal.length());
+    for (size_t i = 1, matched = 0; i < literal.length(); i++) {
+        while (matched > 0 && literal[i] != literal[matched]) {
+            matched = overlap[matched - 1];
+        }
+        if (literal[i] == literal[matched]) matched++;
+        overlap[i] = matched;
+    }
+    for (size_t i = 0, matched = 0; i < text.length(); i++) {
+        while (matched > 0 && text[i] != literal[matched]) {
+            matched = overlap[matched - 1];
+        }
+        if (text[i] == literal[matched]) matched++;
+        if (matched == literal.length()) {
+            found[i + 1 - matched] = 1;
+            matched = overlap[matched - 1];
+        }
+    }
+    return found;
+}
+
+// The value of a string of ASCII digits, however long it is
+double digitsToNumber(const std::string& digits) {
+    double value = 0;
+    for (const char c : digits) value = value * 10 + (c - '0');
+    return digits.empty() ? kNotANumber : value;
+}
+
+// Like Date.UTC in JavaScript: the components can be out of range (they carry
+// over), and the result is NaN if it is not a valid date. The month is
+// zero-based.
+double dateToMillis(double year, double month, double day, double hour,
+                    double minute, double second, double millis) {
+    if (!(std::abs(year) < 1e6 && std::abs(month) < 1e7)) return kNotANumber;
+    std::tm firstOfMonth = {};
+    firstOfMonth.tm_year = static_cast<int>(year) - 1900;
+    firstOfMonth.tm_mon = static_cast<int>(month);
+    firstOfMonth.tm_mday = 1;
+    const double result =
+        static_cast<double>(timegm_utc(&firstOfMonth)) * 1000.0 +
+        (day - 1) * kMillisInADay + hour * 3600000.0 + minute * 60000.0 +
+        second * 1000.0 + millis;
+    return std::abs(result) <= static_cast<double>(kMaxMillis) ? result
+                                                               : kNotANumber;
+}
+
+}  // namespace
+
+std::vector<std::string> DateTimeUtils::createNumberWords() {
+    std::vector<std::string> words;
+    words.insert(words.end(), few.begin(), few.end());
+    words.insert(words.end(), ordinals.begin(), ordinals.end());
+    for (const std::string& word : decades) {
+        words.push_back(word);
+        words.push_back(word.substr(0, word.length() - 1) + "ieth");
+    }
+    words.push_back("Hundredth");
+    words.push_back("Hundreth");
+    for (const std::string& word : magnitudes) {
+        words.push_back(word);
+        words.push_back(word + "th");
+    }
+    words.push_back("and");
+    for (const char* separator : {"-", ",", " "}) words.push_back(separator);
+    for (std::string& word : words) word = toAsciiUpper(word);
+    return words;
+}
+
+std::string DateTimeUtils::normalizeSpaces(const std::string& text) {
+    static const std::vector<std::string> spaces = [] {
+        std::vector<uint32_t> codepoints = {0xA0,   0x1680, 0x2028, 0x2029,
+                                            0x202F, 0x205F, 0x3000, 0xFEFF};
+        for (uint32_t c = 0x2000; c <= 0x200A; c++) codepoints.push_back(c);
+        std::vector<std::string> result;
+        for (const uint32_t c : codepoints) {
+            utf8::unchecked::append(c, std::back_inserter(result.emplace_back()));
+        }
+        return result;
+    }();
+    std::string result;
+    for (size_t pos = 0; pos < text.length();) {
+        size_t length = 0;
+        if (static_cast<unsigned char>(text[pos]) >= 0x80) {
+            for (const std::string& space : spaces) {
+                if (text.compare(pos, space.length(), space) == 0) {
+                    length = space.length();
+                }
+            }
+        }
+        result += length > 0 ? ' ' : text[pos];
+        pos += std::max<size_t>(length, 1);
+    }
+    return result;
+}
+
+double DateTimeUtils::parseWords(const std::string& value) {
+    const std::string text = toAsciiLower(normalizeSpaces(value));
+    std::vector<std::string> words(1);
+    size_t pos = 0;
+    while (pos < text.length()) {
+        if (text[pos] == ',' && pos + 1 < text.length() &&
+            isAsciiSpace(text[pos + 1])) {
+            words.emplace_back();
+            pos += 2;
+        } else if (isAsciiSpace(text[pos]) && pos + 4 < text.length() &&
+                   text.compare(pos + 1, 3, "and") == 0 &&
+                   isAsciiSpace(text[pos + 4])) {
+            words.emplace_back();
+            pos += 5;
+        } else if (isAsciiSpace(text[pos]) || text[pos] == '-') {
+            words.emplace_back();
+            pos++;
+        } else {
+            words.back() += text[pos++];
+        }
+    }
+
+    double total = 0;
+    double segment = 0;
+    for (const std::string& word : words) {
+        const auto it = wordValuesLong.find(word);
+        if (it == wordValuesLong.end()) return kNotANumber;
+        if (it->second >= 100) {
+            segment *= static_cast<double>(it->second);
+        } else {
+            if (segment >= 1000) {
+                total += segment;
+                segment = 0;
+            }
+            segment += static_cast<double>(it->second);
+        }
+    }
+    return total + segment;
+}
+
+double DateTimeUtils::parseOffset(const std::string& value,
+                                  const MatcherPart& part) {
+    if (part.utcMarker && toAsciiUpper(value) == "Z") return 0;
+    // The sign follows any "GMT", and applies to the whole offset, including
+    // the minutes (and hours that parse to zero, e.g. -00:30)
+    const size_t signPosition = part.prefix.length();
+    const double sign = value[signPosition] == '-' ? -1 : 1;
+    const std::string text = toAsciiUpper(value.substr(signPosition + 1));
+    const std::string separator = part.separator.empty() ? ":" : part.separator;
+    double hours = 0;
+    double minutes = 0;
+    const size_t position = text.find(separator);
+    if (position != std::string::npos) {
+        hours = digitsToNumber(text.substr(0, position));
+        minutes = digitsToNumber(text.substr(position + separator.length()));
+    } else if (text.length() <= 2) {
+        hours = digitsToNumber(text);
+    } else {
+        // The last two digits are the minutes: 0530 or 530
+        hours = digitsToNumber(text.substr(0, text.length() - 2));
+        minutes = digitsToNumber(text.substr(text.length() - 2));
+    }
+    return sign * (hours * 60 + minutes);
+}
+
+DateTimeUtils::MatcherPart DateTimeUtils::createMatcherPart(
+    const SpecPart& part) {
+    MatcherPart res;
+    if (part.type == "literal") {
+        res.kind = MatcherPart::Kind::LITERAL;
+        res.literal = toAsciiUpper(part.value);
+        return res;
+    }
+    res.component = part.component;
+    const Format& format = part.integerFormat;
+
+    if (part.component == 'Z' || part.component == 'z') {
+        res.kind = MatcherPart::Kind::TIMEZONE;
+        res.chars = kDigits;
+        res.prefix = part.component == 'z' ? "GMT" : "";
+        // With the 't' modifier, a UTC offset of zero is written as "Z"
+        res.utcMarker = part.presentation2 == 't';
+        if (format.regular && !format.groupingSeparators.empty()) {
+            res.separator =
+                toAsciiUpper(format.groupingSeparators[0].character);
+        } else if (format.mandatoryDigits <= 2) {
+            // [Z0] and [Z01] write any minutes as two digits after a colon
+            res.minutes = true;
+        }
+        if (format.parseWidth != 0) {
+            if (!res.separator.empty()) {
+                res.width = format.groupingSeparators[0].position;
+            } else if (format.mandatoryDigits == 2 ||
+                       format.mandatoryDigits == 4) {
+                res.width = format.mandatoryDigits;
+            }
+        }
+        res.parse = [res](const std::string& value) {
+            return parseOffset(value, res);
+        };
+        return res;
+    }
+
+    if (part.component == 'f') {
+        res.chars = kDigits;
+        if (part.hasIntegerFormat && format.parseWidth != 0 &&
+            format.primary == Formats::DECIMAL) {
+            const auto [minDigits, maxDigits] = fractionalSecondsDigits(part);
+            if (minDigits == maxDigits) res.width = minDigits;
+        }
+        // A decimal fraction: 5 is 500 ms. Digits after the third are ignored.
+        res.parse = [](const std::string& value) {
+            return digitsToNumber((value + "00").substr(0, 3));
+        };
+        return res;
+    }
+
+    if (!part.hasIntegerFormat) {
+        // The name of a month or day, or am/pm
+        std::unordered_map<std::string, int64_t> lookup;
+        const auto addName = [&](const std::string& name, int64_t value) {
+            lookup[toAsciiUpper(part.width.second > 0
+                                    ? name.substr(0, part.width.second)
+                                    : name)] = value;
+        };
+        if (part.component == 'M' || part.component == 'x') {
+            for (size_t i = 0; i < months.size(); i++) {
+                addName(months[i], static_cast<int64_t>(i) + 1);
+            }
+        } else if (part.component == 'F') {
+            for (size_t i = 1; i < days.size(); i++) {
+                addName(days[i], static_cast<int64_t>(i));
+            }
+        } else if (part.component == 'P') {
+            lookup = {{"AM", 0}, {"PM", 1}};
+        } else {
+            throw JException("D3133", 0, std::string(1, part.component));
+        }
+        res.chars = kLetters;
+        res.parse =
+            [lookup](const std::string& value) -> std::optional<double> {
+            const auto it = lookup.find(toAsciiUpper(value));
+            if (it == lookup.end()) return std::nullopt;
+            return static_cast<double>(it->second);
+        };
+        return res;
+    }
+
+    const bool isUpper = format.case_type == TCase::UPPER;
+    switch (format.primary) {
+        case Formats::LETTERS:
+            res.chars = kLetters;
+            res.parse = [isUpper](const std::string& value) {
+                // more letters than this are not a valid date component
+                return value.length() > 10
+                           ? kNotANumber
+                           : static_cast<double>(
+                                 lettersToDecimal(value, isUpper ? 'A' : 'a'));
+            };
+            break;
+        case Formats::ROMAN:
+            res.chars = kRomanDigits;
+            res.parse = [isUpper](const std::string& value) {
+                const std::string upper = toAsciiUpper(value);
+                return isUpper && upper != value
+                           ? kNotANumber
+                           : static_cast<double>(romanToDecimal(upper));
+            };
+            break;
+        case Formats::WORDS:
+            res.kind = MatcherPart::Kind::WORDS;
+            res.parse = [](const std::string& value) {
+                return parseWords(value);
+            };
+            break;
+        case Formats::DECIMAL:
+            res.chars = kDigits;
+            res.width = format.parseWidth;
+            res.ordinal = format.ordinal;
+            res.parse = [ordinal = format.ordinal](const std::string& value) {
+                return digitsToNumber(
+                    ordinal ? value.substr(0, value.length() - 2) : value);
+            };
+            break;
+        case Formats::SEQUENCE:
+            throw JException("D3130", 0, format.token);
+    }
+    return res;
+}
+
+// Finds the text matching each part, or nothing if the timestamp doesn't match.
+// It finds the same match as a regex made by concatenating the parts: each part
+// takes as much as it can, then less until the rest of the timestamp matches.
+// The matches that have failed are recorded, so that the time taken is
+// proportional to the length of the timestamp times the number of parts.
+std::optional<std::vector<std::string>> DateTimeUtils::matchParts(
+    const std::vector<MatcherPart>& parts, const std::string& timestamp) {
+    const size_t length = timestamp.length();
+    // Each part matches at least one character
+    if (parts.empty() || parts.size() > length ||
+        parts.size() * (length + 1) > 1000000) {
+        return std::nullopt;
+    }
+    static const std::vector<std::string> numberWords = createNumberWords();
+    const std::string text = toAsciiUpper(timestamp);
+
+    // The state of each part, for the position where it currently starts
+    struct Cursor {
+        size_t start = 0;
+        // The positions where the part can end: these, tried from the last to
+        // the first, and then the range from high down to low
+        std::vector<size_t> ends;
+        size_t low = 1;
+        size_t high = 0;
+        size_t runEnd = 0;
+        // For each position, the end of the run of characters there
+        const std::vector<size_t>* runEnds = nullptr;
+        // The positions where the literal occurs
+        const std::vector<char>* occurrences = nullptr;
+        std::vector<char> failed;     // by start position
+        std::vector<char> visited;    // positions reached by a number in words
+        std::vector<size_t> lowest;   // lowest end tried in a run, by its end
+    };
+    std::unordered_map<std::string, std::vector<size_t>> runEnds;
+    std::unordered_map<std::string, std::vector<char>> occurrences;
+    std::vector<Cursor> cursors(parts.size());
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (parts[i].kind == MatcherPart::Kind::LITERAL) {
+            const auto [it, added] = occurrences.try_emplace(parts[i].literal);
+            if (added) it->second = findOccurrences(text, parts[i].literal);
+            cursors[i].occurrences = &it->second;
+        } else if (parts[i].kind != MatcherPart::Kind::WORDS) {
+            const auto [it, added] = runEnds.try_emplace(parts[i].chars);
+            if (added) it->second = findRunEnds(text, parts[i].chars);
+            cursors[i].runEnds = &it->second;
+        }
+        cursors[i].failed.resize(length + 1);
+        if (parts[i].kind == MatcherPart::Kind::WORDS) {
+            cursors[i].visited.resize(length + 1);
+        } else if (parts[i].kind == MatcherPart::Kind::CHARS) {
+            cursors[i].lowest.resize(length + 1, length + 1);
+        }
+    }
+
+    // Finds the positions where a number in words can end
+    const auto startWords = [&](Cursor& cursor) {
+        std::vector<std::pair<size_t, size_t>> path;  // position, next word
+        if (cursor.visited[cursor.start]) return;
+        path.emplace_back(cursor.start, 0);
+        std::vector<size_t> found;
+        while (!path.empty()) {
+            auto& [pos, next] = path.back();
+            if (next == numberWords.size()) {
+                if (path.size() > 1) found.push_back(pos);
+                path.pop_back();
+                continue;
+            }
+            const std::string& word = numberWords[next++];
+            const size_t end = pos + word.length();
+            if (text.compare(pos, word.length(), word) == 0 &&
+                !cursor.visited[end]) {
+                cursor.visited[end] = 1;
+                path.emplace_back(end, 0);
+            }
+        }
+        cursor.ends.assign(found.rbegin(), found.rend());
+    };
+
+    const auto start = [&](size_t index, size_t pos) {
+        const MatcherPart& part = parts[index];
+        Cursor& cursor = cursors[index];
+        cursor.start = pos;
+        cursor.ends.clear();
+        cursor.low = 1;
+        cursor.high = 0;
+
+        if (part.kind == MatcherPart::Kind::LITERAL) {
+            if ((*cursor.occurrences)[pos]) {
+                cursor.ends.push_back(pos + part.literal.length());
+            }
+            return;
+        }
+        if (part.kind == MatcherPart::Kind::WORDS) {
+            startWords(cursor);
+            return;
+        }
+
+        const bool isTimezone = part.kind == MatcherPart::Kind::TIMEZONE;
+        size_t from = pos;
+        if (isTimezone) {
+            if (part.utcMarker && from < length && text[from] == 'Z') {
+                cursor.ends.push_back(from + 1);
+                return;
+            }
+            if (text.compare(from, part.prefix.length(), part.prefix) != 0) {
+                return;
+            }
+            from += part.prefix.length();
+            if (from == length || (text[from] != '-' && text[from] != '+')) {
+                return;
+            }
+            from++;
+            if (!part.separator.empty()) {
+                const size_t head = (*cursor.runEnds)[from];
+                if (head == from ||
+                    text.compare(head, part.separator.length(),
+                                 part.separator) != 0) {
+                    return;
+                }
+                from = head + part.separator.length();
+            }
+        }
+        size_t end = (*cursor.runEnds)[from];
+        if (end == from) return;
+        if (part.width != 0) {
+            if (part.width < 0 ||
+                static_cast<size_t>(part.width) > end - from) {
+                return;
+            }
+            end = from + static_cast<size_t>(part.width);
+        }
+        if (part.ordinal) {
+            const std::string suffix = text.substr(end, 2);
+            if (suffix == "TH" || suffix == "ST" || suffix == "ND" ||
+                suffix == "RD") {
+                cursor.ends.push_back(end + 2);
+            }
+        } else if (part.width != 0) {
+            cursor.ends.push_back(end);
+        } else {
+            cursor.low = from + 1;
+            cursor.high = end;
+            cursor.runEnd = end;
+            if (!cursor.lowest.empty()) {
+                // The higher ends of this run have already failed
+                cursor.high = std::min(end, cursor.lowest[end] - 1);
+            }
+        }
+        if (part.minutes && end + 3 <= length && text[end] == ':' &&
+            (*cursor.runEnds)[end + 1] >= end + 3) {
+            // The minutes are tried before the hours on their own
+            cursor.ends.push_back(end + 3);
+        }
+    };
+
+    // The next position where a part can end, if any
+    const auto next = [&](Cursor& cursor) -> std::optional<size_t> {
+        if (!cursor.ends.empty()) {
+            const size_t end = cursor.ends.back();
+            cursor.ends.pop_back();
+            return end;
+        }
+        if (cursor.high < cursor.low) return std::nullopt;
+        if (!cursor.lowest.empty()) cursor.lowest[cursor.runEnd] = cursor.high;
+        return cursor.high--;
+    };
+
+    std::vector<size_t> ends(parts.size());
+    size_t index = 0;
+    start(0, 0);
+    while (true) {
+        const std::optional<size_t> end = next(cursors[index]);
+        if (!end) {
+            cursors[index].failed[cursors[index].start] = 1;
+            if (index == 0) return std::nullopt;
+            index--;
+        } else if (index == parts.size() - 1) {
+            if (*end == length) {
+                ends[index] = *end;
+                break;
+            }
+        } else if (!cursors[index + 1].failed[*end]) {
+            ends[index] = *end;
+            index++;
+            start(index, *end);
+        }
+    }
+
+    std::vector<std::string> values;
+    size_t from = 0;
+    for (const size_t end : ends) {
+        values.push_back(timestamp.substr(from, end - from));
+        from = end;
+    }
+    return values;
 }
 
 int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
-                                  const std::string& picture) {
-    // Match Java implementation exactly from DateTimeUtils.java line 938
-
-    if (timestamp.empty()) {
-        throw std::runtime_error("Empty timestamp");
+                                     const std::string& picture) {
+    // The whole picture is analysed first, so that it's an error if it's
+    // invalid, whatever the timestamp is
+    std::vector<MatcherPart> parts;
+    for (const SpecPart& part : analyseDateTimePicture(picture).parts) {
+        parts.push_back(createMatcherPart(part));
+    }
+    const auto values = matchParts(parts, timestamp);
+    if (!values) {
+        throw std::runtime_error("Timestamp does not match picture format");
     }
 
-    // First, analyze the picture format for validation (Java line 945)
-    PictureFormat formatSpec = analyseDateTimePicture(picture);
-
-    // Check for unsupported date formats (Java lines 1033, 1038: D3136)
-    std::set<char> components_in_picture;
-    for (const auto& part : formatSpec.parts) {
-        if (part.type != "literal") {
-            components_in_picture.insert(part.component);
+    // The value of each component, or nothing for an unknown name
+    std::unordered_map<char, std::optional<double>> components;
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (parts[i].parse) {
+            components[parts[i].component] = parts[i].parse((*values)[i]);
         }
     }
-
-    // Check for unsupported week-based formats (dateC: X, x, w, F or dateD: X,
-    // W, F)
-    if ((components_in_picture.count('X') && components_in_picture.count('x') &&
-         components_in_picture.count('w') &&
-         components_in_picture.count('F')) ||
-        (components_in_picture.count('X') && components_in_picture.count('W') &&
-         components_in_picture.count('F'))) {
-        throw JException("D3136",
-                         0);  // ERR_MSG_MISSING_FORMAT - unsupported format
+    if (components.empty()) {
+        throw std::runtime_error("The picture has no date/time components");
     }
 
-    // Check for gaps in date/time specification (Java lines 1002-1018: D3136)
-    std::string dateTimeOrder = "YMDHms";  // Standard order
-    int64_t first_found = -1, last_found = -1;
-    for (size_t i = 0; i < dateTimeOrder.length(); i++) {
-        if (components_in_picture.count(dateTimeOrder[i])) {
-            if (first_found == -1) first_found = i;
-            last_found = i;
+    // The date is one of {Y, M, D}, {Y, d}, {X, x, w, F} or {X, W, F}, and the
+    // time is one of {H, m, s, f} or {P, h, m, s, f}. Like jsonata-js, zero
+    // doesn't count as specified here.
+    const auto createMask = [&](const std::string& names) {
+        int64_t mask = 0;
+        for (const char name : names) {
+            const auto it = components.find(name);
+            const bool specified = it != components.end() && it->second &&
+                                   *it->second != 0 && !std::isnan(*it->second);
+            mask = mask * 2 + (specified ? 1 : 0);
         }
-    }
+        return mask;
+    };
+    const int64_t dateMask = createMask("YXMxWwdD");
+    const bool dateA = isType(161, dateMask);             // 10100001
+    const bool dateB = !dateA && isType(130, dateMask);   // 10000010
+    const bool dateC = isType(84, dateMask);              // 01010100
+    const bool dateD = !dateC && isType(72, dateMask);    // 01001000
+    const int64_t timeMask = createMask("PHhmsf");
+    const bool timeA = isType(23, timeMask);              // 010111
+    const bool timeB = !timeA && isType(47, timeMask);    // 101111
 
-    // Check for gaps between first and last component
-    if (first_found != -1 && last_found != -1) {
-        for (int64_t i = first_found + 1; i < last_found; i++) {
-            char component = dateTimeOrder[i];
-            if (!components_in_picture.count(component)) {
-                // Special case: skip 'M' if only 'Y' and 'D' are present
-                // (invalid)
-                if ((component == 'M' && components_in_picture.count('Y') &&
-                     components_in_picture.count('D')) ||
-                    (component == 'H' && components_in_picture.count('m') &&
-                     components_in_picture.count('s'))) {
-                    throw JException(
-                        "D3136",
-                        0);  // ERR_MSG_MISSING_FORMAT - gap in specification
-                }
-            }
-        }
-    }
-
-    std::unordered_map<char, int64_t> components;
-
-    // Parse the specific format needed for the test cases
-    // Single ordinal year, e.g. "2018th" with picture "[Y0001;o]"
-    if (picture == "[Y0001;o]") {
-        std::regex pattern(R"((\d{2,4})(?:st|nd|rd|th))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[D1o] [M#1] [Y0001]") {
-        // Match pattern: "DDth M YYYY" where DD is day with ordinal, M is
-        // month, YYYY is year
-        std::regex pattern(R"((\d{1,2})(?:st|nd|rd|th)\s+(\d{1,2})\s+(\d{4}))");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] =
-                std::stoi(match[1].str());  // day (remove ordinal suffix)
-            components['M'] = std::stoi(match[2].str());  // month
-            components['Y'] = std::stoi(match[3].str());  // year
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[D1o] [M01] [Y0001]") {
-        // For case 6: "21st 12 1881"
-        std::regex pattern(R"((\d{1,2})(?:st|nd|rd|th)\s+(\d{1,2})\s+(\d{4}))");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0000][M00][D00][H00][m00][s00]") {
-        // For compact datetime format like "20240101123849"
-        if (timestamp.length() != 14) {
-            throw std::runtime_error(
-                "Timestamp length must be 14 for format "
-                "[Y0000][M00][D00][H00][m00][s00]");
-        }
-
-        try {
-            components['Y'] = std::stoi(timestamp.substr(0, 4));   // year: 2024
-            components['M'] = std::stoi(timestamp.substr(4, 2));   // month: 01
-            components['D'] = std::stoi(timestamp.substr(6, 2));   // day: 01
-            components['H'] = std::stoi(timestamp.substr(8, 2));   // hour: 12
-            components['m'] = std::stoi(timestamp.substr(10, 2));  // minute: 38
-            components['s'] = std::stoi(timestamp.substr(12, 2));  // second: 49
-        } catch (...) {
-            throw std::runtime_error("Invalid numeric values in timestamp");
-        }
-    } else if (picture == "[YI]") {
-        // Roman numeral year (case 8)
-        components['Y'] = romanToDecimal(timestamp);
-    } else if (picture == "[D1] [M01] [YI]") {
-        // Case 9: "27 03 MMXVIII"
-        std::regex pattern(R"((\d{1,2})\s+(\d{1,2})\s+([MDCLXVI]+))");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['Y'] = romanToDecimal(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[D1] [Mi] [YI]") {
-        // Case 10: "27 iii MMXVIII" - day(decimal) month(lowercase roman)
-        // year(uppercase roman)
-        std::regex pattern(R"((\d{1,2})\s+([mdclxvi]+)\s+([MDCLXVI]+))");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            // Convert lowercase roman to uppercase and parse
-            std::string upperMonth = match[2].str();
-            std::transform(upperMonth.begin(), upperMonth.end(),
-                           upperMonth.begin(), ::toupper);
-            components['M'] = romanToDecimal(upperMonth);
-            components['Y'] = romanToDecimal(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Da] [MA] [Yi]") {
-        // Case 11 & 12: "w C mmxviii" or "ae C mmxviii" - day(lowercase
-        // letters) month(uppercase letters) year(lowercase roman)
-        std::regex pattern(R"(([a-z]+)\s+([A-Z]+)\s+([mdclxvi]+))");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = lettersToDecimal(match[1].str(), 'a');
-            components['M'] = lettersToDecimal(match[2].str(), 'A');
-            // Convert lowercase roman to uppercase and parse
-            std::string upperYear = match[3].str();
-            std::transform(upperYear.begin(), upperYear.end(),
-                           upperYear.begin(), ::toupper);
-            components['Y'] = romanToDecimal(upperYear);
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0001][M01]" || picture == "[Y,*-4][M01]") {
-        // Handle concatenated year+month: "201802" -> year=2018, month=02
-        if (timestamp.length() == 6) {
-            components['Y'] =
-                std::stoi(timestamp.substr(0, 4));  // First 4 digits
-            components['M'] =
-                std::stoi(timestamp.substr(4, 2));  // Next 2 digits
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0001][M01][D01]") {
-        // Handle concatenated year+month+day: "20180205" -> year=2018,
-        // month=02, day=05
-        if (timestamp.length() == 8) {
-            components['Y'] =
-                std::stoi(timestamp.substr(0, 4));  // First 4 digits
-            components['M'] =
-                std::stoi(timestamp.substr(4, 2));  // Next 2 digits
-            components['D'] =
-                std::stoi(timestamp.substr(6, 2));  // Last 2 digits
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y1]") {
-        components['Y'] = std::stoi(timestamp);
-    } else if (picture == "[Y1]-[M01]-[D01]") {
-        std::regex pattern(R"((\d{4})-(\d{1,2})-(\d{1,2}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y]-[M]-[D]") {
-        // Handle pattern from test case: "[Y]-[M]-[D]" matching "2005-12-31"
-        std::regex pattern(R"((\d{4})-(\d{1,2})-(\d{1,2}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Month name formats
-    else if (picture == "[D1o] [MNn] [Y0001]") {
-        // Case 13: "27th April 2008"
-        std::regex pattern(
-            R"((\d{1,2})(?:st|nd|rd|th)\s+([A-Za-z]+)\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = monthNameToNumber(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[D1] [MNn] [Y0001]") {
-        // Case 14: "21 August 2017"
-        std::regex pattern(R"((\d{1,2})\s+([A-Za-z]+)\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = monthNameToNumber(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[D1] [MNn,3-3] [Y0001]") {
-        // Case 15: "2 Feb 2012" - abbreviated month names (exactly 3 chars)
-        std::regex pattern(R"((\d{1,2})\s+([A-Za-z]{3})\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = abbreviatedMonthNameToNumber(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Year in words
-    else if (picture == "[Yw]") {
-        // Cases 15-16: year in words
-        try {
-            components['Y'] = static_cast<int64_t>(wordsToLong(timestamp));
-            components['M'] = 1;  // Default to January
-            components['D'] = 1;  // Default to 1st
-        } catch (...) {
-            throw std::runtime_error("Could not parse year in words: " +
-                                     timestamp);
-        }
-    }
-    // Day in words + month name + year
-    else if (picture == "[Dw] [MNn] [Y0001]") {
-        // Cases 17-18: "twenty-seven April 2008" or "twenty-seventh April 2008"
-        std::regex pattern(R"(([a-zA-Z\-]+)\s+([A-Za-z]+)\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                components['D'] = static_cast<int64_t>(wordsToLong(match[1].str()));
-            } catch (...) {
-                throw std::runtime_error("Could not parse day in words: " +
-                                         match[1].str());
-            }
-            components['M'] = monthNameToNumber(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // All in words
-    else if (picture == "[Dw] [MNn] [Yw]") {
-        // Case 19: "twenty-first August two thousand and seventeen"
-        std::regex pattern(R"(([a-zA-Z\-]+)\s+([A-Za-z]+)\s+([a-zA-Z\s,\-]+))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                components['D'] = static_cast<int64_t>(wordsToLong(match[1].str()));
-            } catch (...) {
-                throw std::runtime_error("Could not parse day in words: " +
-                                         match[1].str());
-            }
-            components['M'] = monthNameToNumber(match[2].str());
-            try {
-                components['Y'] = static_cast<int64_t>(wordsToLong(match[3].str()));
-            } catch (...) {
-                throw std::runtime_error("Could not parse year in words: " +
-                                         match[3].str());
-            }
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Uppercase words
-    else if (picture == "[DW] [MNn] [Yw]") {
-        // Case 20: "TWENTY-SECOND August two thousand and seventeen"
-        std::regex pattern(R"(([A-Z\-]+)\s+([A-Za-z]+)\s+([a-zA-Z\s,\-]+))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                std::string dayStr = match[1].str();
-                std::transform(dayStr.begin(), dayStr.end(), dayStr.begin(),
-                               ::tolower);
-                components['D'] = static_cast<int64_t>(wordsToLong(dayStr));
-            } catch (...) {
-                throw std::runtime_error("Could not parse day in words: " +
-                                         match[1].str());
-            }
-            components['M'] = monthNameToNumber(match[2].str());
-            try {
-                components['Y'] = static_cast<int64_t>(wordsToLong(match[3].str()));
-            } catch (...) {
-                throw std::runtime_error("Could not parse year in words: " +
-                                         match[3].str());
-            }
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // With "of" and comma
-    else if (picture == "[DW] of [MNn], [Yw]") {
-        // Case 21: "Twentieth of August, two thousand and seventeen"
-        std::regex pattern(
-            R"(([A-Za-z\-]+)\s+of\s+([A-Za-z]+),\s+([a-zA-Z\s,\-]+))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                std::string dayStr = match[1].str();
-                std::transform(dayStr.begin(), dayStr.end(), dayStr.begin(),
-                               ::tolower);
-                components['D'] = static_cast<int64_t>(wordsToLong(dayStr));
-            } catch (...) {
-                throw std::runtime_error("Could not parse day in words: " +
-                                         match[1].str());
-            }
-            components['M'] = monthNameToNumber(match[2].str());
-            try {
-                components['Y'] = static_cast<int64_t>(wordsToLong(match[3].str()));
-            } catch (...) {
-                throw std::runtime_error("Could not parse year in words: " +
-                                         match[3].str());
-            }
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Time only formats - defaults to current date
-    else if (picture == "[H]:[m]") {
-        // Cases 28-29: "13:45" - time only, defaults to today's date
-        std::regex pattern(R"((\d{1,2}):(\d{1,2}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            // Get current date for defaults (Java line 1000-1018)
-            auto now = std::chrono::system_clock::now();
-            auto time_t = std::chrono::system_clock::to_time_t(now);
-            auto utc_tm = *std::gmtime(&time_t);
-
-            components['Y'] = utc_tm.tm_year + 1900;
-            components['M'] =
-                utc_tm.tm_mon + 1;  // tm_mon is 0-based, convert to 1-based
-            components['D'] = utc_tm.tm_mday;
-            components['H'] = std::stoi(match[1].str());
-            components['m'] = std::stoi(match[2].str());
-            components['s'] = 0;  // default seconds
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // 12-hour clock formats
-    else if (picture == "[D1]/[M1]/[Y0001] [h]:[m] [P]") {
-        // Cases 22-25: "4/4/2018 12:06 am", "4/4/2018 06:30 am", etc.
-        std::regex pattern(
-            R"((\d{1,2})/(\d{1,2})/(\d{4})\s+(\d{1,2}):(\d{1,2})\s+(am|pm|AM|PM))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['D'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['Y'] = std::stoi(match[3].str());
-
-            int64_t hour = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());  // minutes
-
-            std::string period = match[6].str();
-            std::transform(period.begin(), period.end(), period.begin(),
-                           ::tolower);
-
-            // Convert 12-hour to 24-hour format (Java line 1041-1044)
-            if (period == "am") {
-                components['H'] = (hour == 12) ? 0 : hour;
-            } else {  // pm
-                components['H'] = (hour == 12) ? 12 : hour + 12;
-            }
-            components['s'] = 0;  // default seconds
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Day of year format
-    else if (picture == "[Y0001]-[d001]") {
-        // Case 26: "2018-094" (94th day of 2018)
-        std::regex pattern(R"((\d{4})-(\d{3}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            int64_t year = std::stoi(match[1].str());
-            int64_t dayOfYear = std::stoi(match[2].str());
-
-            // Convert day of year to month/day (Java line 1025-1028)
-            // Create a date from January 1st and add days
-            std::tm tm = {};
-            tm.tm_year = year - 1900;
-            tm.tm_mon = 0;  // January (0-based)
-            tm.tm_mday =
-                dayOfYear;  // This will automatically normalize the date
-
-            timegm_utc(&tm);  // This normalizes the date and sets tm_mon and
-                          // tm_mday correctly
-
-            components['Y'] = year;
-            components['M'] = tm.tm_mon + 1;  // Convert back to 1-based
-            components['D'] = tm.tm_mday;
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Weekday + ordinal date + month name + year
-    else if (picture == "[FNn], [D1o] [MNn] [Y]") {
-        // Case 29: "Wednesday, 14th November 2018"
-        std::regex pattern(
-            R"(([A-Za-z]+),\s+(\d{1,2})(?:st|nd|rd|th)\s+([A-Za-z]+)\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            // We don't need to validate the weekday for parsing, just extract
-            // date components
-            components['D'] = std::stoi(match[2].str());
-            components['M'] = monthNameToNumber(match[3].str());
-            components['Y'] = std::stoi(match[4].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Abbreviated weekday + ordinal day in words + month name + year
-    else if (picture == "[FNn,*-3], [DWwo] [MNn] [Y]") {
-        // Case 30: "Mon, Twelfth November 2018"
-        std::regex pattern(
-            R"(([A-Za-z]{3}),\s+([A-Za-z\-]+)\s+([A-Za-z]+)\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                std::string dayStr = match[2].str();
-                std::transform(dayStr.begin(), dayStr.end(), dayStr.begin(),
-                               ::tolower);
-                components['D'] = static_cast<int64_t>(wordsToLong(dayStr));
-            } catch (...) {
-                throw std::runtime_error("Could not parse day in words: " +
-                                         match[2].str());
-            }
-            components['M'] = monthNameToNumber(match[3].str());
-            components['Y'] = std::stoi(match[4].str());
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Day of year with different separator
-    else if (picture == "[Y]--[d]") {
-        // Case 31: "2018--180"
-        std::regex pattern(R"((\d{4})--(\d{1,3}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            int64_t year = std::stoi(match[1].str());
-            int64_t dayOfYear = std::stoi(match[2].str());
-
-            // Convert day of year to month/day
-            std::tm tm = {};
-            tm.tm_year = year - 1900;
-            tm.tm_mon = 0;  // January (0-based)
-            tm.tm_mday =
-                dayOfYear;  // This will automatically normalize the date
-
-            timegm_utc(&tm);  // This normalizes the date and sets tm_mon and
-                          // tm_mday correctly
-
-            components['Y'] = year;
-            components['M'] = tm.tm_mon + 1;
-            components['D'] = tm.tm_mday;
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Ordinal day of year in words
-    else if (picture == "[dwo] day of [Y]") {
-        // Case 32: "three hundred and sixty-fifth day of 2018"
-        std::regex pattern(R"(([a-zA-Z\s,\-]+)\s+day\s+of\s+(\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            try {
-                int64_t dayOfYear = static_cast<int64_t>(wordsToLong(match[1].str()));
-                int64_t year = std::stoi(match[2].str());
-
-                // Convert day of year to month/day
-                std::tm tm = {};
-                tm.tm_year = year - 1900;
-                tm.tm_yday = dayOfYear - 1;  // tm_yday is 0-based
-
-                timegm_utc(&tm);  // This will set tm_mon and tm_mday correctly
-
-                components['Y'] = year;
-                components['M'] = tm.tm_mon + 1;
-                components['D'] = tm.tm_mday;
-            } catch (...) {
-                throw std::runtime_error(
-                    "Could not parse ordinal day in words: " + match[1].str());
-            }
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    }
-    // Timezone parsing patterns (Java lines 1078-1109)
-    else if (picture == "[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [Z]") {
-        // Case 41 & 43: "2020-09-09 08:00:00 +02:00" or "2020-09-09 12:00:00
-        // +05:30"
-        std::regex pattern(
-            R"((\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+([-+]\d{2}:\d{2}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-            components['H'] = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());
-            components['s'] = std::stoi(match[6].str());
-            components['f'] = 0;  // default milliseconds
-
-            // Parse timezone offset (Java lines 1090-1108)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = 0, offsetMinutes = 0;
-            if (tzStr.find(':') != std::string::npos) {
-                offsetHours = std::stoi(tzStr.substr(0, tzStr.find(':')));
-                offsetMinutes = std::stoi(tzStr.substr(tzStr.find(':') + 1));
-            } else {
-                // Handle format like +0200
-                offsetHours = std::stoi(tzStr.substr(0, 3));
-                offsetMinutes = std::stoi(tzStr.substr(3));
-            }
-            components['Z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [z]") {
-        // Case 42: "2020-09-09 08:00:00 GMT-05:00"
-        std::regex pattern(
-            R"((\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT([-+]\d{1,2}(?::\d{2})?))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-            components['H'] = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());
-            components['s'] = std::stoi(match[6].str());
-            components['f'] = 0;  // default milliseconds
-
-            // Parse timezone offset after "GMT" (Java lines 1091-1108)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = 0, offsetMinutes = 0;
-            if (tzStr.find(':') != std::string::npos) {
-                offsetHours = std::stoi(tzStr.substr(0, tzStr.find(':')));
-                offsetMinutes = std::stoi(tzStr.substr(tzStr.find(':') + 1));
-            } else {
-                // Handle format like -5 or -05
-                offsetHours = std::stoi(tzStr);
-                offsetMinutes = 0;
-            }
-            components['z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [z01]") {
-        // Case 44: "2020-09-09 12:00:00 GMT-5" - simplified GMT format
-        std::regex pattern(
-            R"((\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT([-+]\d{1,2}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-            components['H'] = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());
-            components['s'] = std::stoi(match[6].str());
-            components['f'] = 0;  // default milliseconds
-
-            // Parse timezone offset after "GMT" - simple format like -5
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = std::stoi(tzStr);
-            components['z'] = offsetHours * 60;  // Store as total minutes
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else if (picture == "[Y0001]-[M01]-[D01] [H01]:[m01]:[s01] [Z0001]") {
-        // Case 45: "2020-09-09 12:00:00 +0530" - compact timezone format
-        std::regex pattern(
-            R"((\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+([-+]\d{4}))");
-        std::smatch match;
-        if (std::regex_match(timestamp, match, pattern)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-            components['H'] = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());
-            components['s'] = std::stoi(match[6].str());
-            components['f'] = 0;  // default milliseconds
-
-            // Parse compact timezone offset (Java lines 1100-1105)
-            std::string tzStr = match[7].str();
-            int64_t offsetHours = std::stoi(tzStr.substr(0, 3));
-            int64_t offsetMinutes = std::stoi(tzStr.substr(3));
-            components['Z'] =
-                offsetHours * 60 + offsetMinutes;  // Store as total minutes
-        } else {
-            throw std::runtime_error("Timestamp does not match picture format");
-        }
-    } else {
-        // For other formats, use basic ISO parsing fallback
-        std::regex iso8601Regex(
-            R"((\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?(?:Z|([+-]\d{2}):?(\d{2}))?)");
-        std::smatch match;
-
-        if (std::regex_match(timestamp, match, iso8601Regex)) {
-            components['Y'] = std::stoi(match[1].str());
-            components['M'] = std::stoi(match[2].str());
-            components['D'] = std::stoi(match[3].str());
-            components['H'] = std::stoi(match[4].str());
-            components['m'] = std::stoi(match[5].str());
-            components['s'] = std::stoi(match[6].str());
-            components['f'] = match[7].matched ? std::stoi(match[7].str()) : 0;
-        } else {
-            throw std::runtime_error("Unsupported picture format or timestamp");
-        }
-    }
-
-    // Apply defaults using Java logic exactly (Java lines 1000-1018)
-    auto now = std::chrono::system_clock::now();
-    auto time_t = std::chrono::system_clock::to_time_t(now);
-    auto utc_tm = *std::gmtime(&time_t);
-
-    // Determine which date/time components were specified (Java lines 996-998)
-    std::string dateComps = "YMD";
-    std::string timeComps = "Hmsf";
-    std::string comps = dateComps + timeComps;
-
-    // Apply default logic exactly like Java (Java lines 1002-1018)
+    // Components before the first one that is specified default to the current
+    // date/time, and components after the last one default to their lowest
+    // value. It's an error if there is a gap in between.
+    const std::string names =
+        std::string(dateB   ? "Yd"
+                    : dateC ? "XxwF"
+                    : dateD ? "XWF"
+                            : "YMD") +
+        (timeB ? "Phmsf" : "Hmsf");
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
     bool startSpecified = false;
     bool endSpecified = false;
-    for (char part : comps) {
-        if (components.find(part) == components.end()) {
-            if (startSpecified) {
-                // Set end components to default values: M,D=1, others=0 (Java
-                // line 1007)
-                components[part] = (part == 'M' || part == 'D') ? 1 : 0;
-                endSpecified = true;
-            } else {
-                // Set start components to current time values (Java line 1010)
-                switch (part) {
-                    case 'Y':
-                        components[part] = utc_tm.tm_year + 1900;
-                        break;
-                    case 'M':
-                        components[part] = utc_tm.tm_mon + 1;
-                        break;  // Convert to 1-based
-                    case 'D':
-                        components[part] = utc_tm.tm_mday;
-                        break;
-                    case 'H':
-                        components[part] = utc_tm.tm_hour;
-                        break;
-                    case 'm':
-                        components[part] = utc_tm.tm_min;
-                        break;
-                    case 's':
-                        components[part] = utc_tm.tm_sec;
-                        break;
-                    case 'f':
-                        components[part] = 0;
-                        break;
-                }
-            }
-        } else {
+    for (const char name : names) {
+        std::optional<double>& value = components[name];
+        if (value) {
             startSpecified = true;
-            if (endSpecified) {
-                // Java throws ERR_MSG_MISSING_FORMAT here (line 1015)
-                throw std::runtime_error("Date/time components have gaps");
-            }
+            if (endSpecified) throw JException("D3136", 0);
+        } else if (startSpecified) {
+            value = name == 'M' || name == 'D' || name == 'd' ? 1 : 0;
+            endSpecified = true;
+        } else if (name == 'P') {
+            value = 0;  // am, as in jsonata-js
+        } else {
+            value = std::stoi(getDateTimeFragment(now, name));
         }
     }
+    if (dateC || dateD) {
+        // Parsing week dates is not supported
+        throw JException("D3136", 0);
+    }
 
-    // Adjust month to 0-based (Java line 1019-1023)
-    if (components['M'] > 0) {
-        components['M'] = components['M'] - 1;
+    // Unlike in jsonata-js, the years 0 to 99 are not 1900 to 1999
+    const double year = *components['Y'];
+    double month = 0;
+    double day = 0;
+    if (dateB) {
+        const double dayOfYear = *components['d'];
+        if (!(std::abs(year) < 1e6 && std::abs(dayOfYear) < 1e6)) {
+            throw std::runtime_error("Invalid date");
+        }
+        std::tm date = {};
+        date.tm_year = static_cast<int>(year) - 1900;
+        date.tm_mday = static_cast<int>(dayOfYear);
+        timegm_utc(&date);  // sets the month and the day of the month
+        month = date.tm_mon;
+        day = date.tm_mday;
     } else {
-        components['M'] = 0;
+        month = *components['M'] > 0 ? *components['M'] - 1 : 0;
+        day = *components['D'];
+    }
+    double hour = 0;
+    if (timeB) {
+        hour = *components['h'] == 12 ? 0 : *components['h'];
+        if (*components['P'] == 1) hour += 12;
+    } else {
+        hour = *components['H'];
     }
 
-    // Create time structure (Java line 1046-1047)
-    std::tm tm = {};
-    tm.tm_year = components['Y'] - 1900;
-    tm.tm_mon = components['M'];
-    tm.tm_mday = components['D'];
-    tm.tm_hour = components['H'];
-    tm.tm_min = components['m'];
-    tm.tm_sec = components['s'];
-
-    // Convert to UTC milliseconds (Java line 1048)
-    std::time_t time = timegm_utc(&tm);
-    // Guard against platforms where timegm cannot represent dates before 1900
-    // which would return -1 and lead to a bogus -1000 ms result
-    if (time == static_cast<std::time_t>(-1)) {
-        throw JException("D3110", 0, timestamp);
+    double millis = dateToMillis(year, month, day, hour, *components['m'],
+                                 *components['s'], *components['f']);
+    for (const char name : {'Z', 'z'}) {
+        const auto it = components.find(name);
+        if (it != components.end() && it->second && *it->second != 0) {
+            millis -= *it->second * 60 * 1000;
+            break;
+        }
     }
-    int64_t millis = static_cast<int64_t>(time) * 1000 + components['f'];
-
-    // Apply timezone adjustments (Java lines 1049-1053)
-    if (components.find('Z') != components.end()) {
-        millis -= components['Z'] * 60 * 1000;  // Z is stored as total minutes
-    } else if (components.find('z') != components.end()) {
-        millis -= components['z'] * 60 * 1000;  // z is stored as total minutes
-    }
-
-    return millis;
+    if (!(std::abs(millis) < 9e18)) throw std::runtime_error("Invalid date");
+    return static_cast<int64_t>(millis);
 }
 
 // Additional placeholder implementations
@@ -1559,14 +1436,24 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 throw JException("D3135", 0);  // ERR_MSG_NO_CLOSING_BRACKET
             }
             pos = static_cast<int64_t>(closeBracket);
-            std::string marker = picture.substr(start + 1, pos - start - 1);
+            std::string marker =
+                normalizeSpaces(picture.substr(start + 1, pos - start - 1));
 
             // Remove whitespace from marker (Java line 669)
             marker.erase(
-                std::remove_if(marker.begin(), marker.end(), ::isspace),
+                std::remove_if(marker.begin(), marker.end(), isAsciiSpace),
                 marker.end());
 
+            if (marker.empty()) throw JException("D3132", 0, std::string());
+
             SpecPart def("marker", marker[0]);
+            // The component can be an unknown character of several bytes
+            size_t componentLength = 1;
+            while (componentLength < marker.length() &&
+                   (static_cast<unsigned char>(marker[componentLength]) &
+                    0xC0) == 0x80) {
+                componentLength++;
+            }
             int64_t comma = static_cast<int64_t>(marker.rfind(","));
             std::string presMod;
 
@@ -1582,9 +1469,11 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 }
                 def.width = {parseWidth(min),
                              parseWidth(max.empty() ? "" : max)};
-                presMod = marker.substr(1, comma - 1);
+                def.hasWidth = true;
+                presMod =
+                    marker.substr(componentLength, comma - componentLength);
             } else {
-                presMod = marker.substr(1);
+                presMod = marker.substr(componentLength);
             }
 
             if (presMod.length() == 1) {
@@ -1613,9 +1502,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
             if (def.presentation1.empty()) {
                 throw JException(
                     "D3132", 0,
-                    std::string(
-                        1,
-                        def.component));  // ERR_MSG_UNKNOWN_COMPONENT_SPECIFIER
+                    marker.substr(0, componentLength));  // ERR_MSG_UNKNOWN_COMPONENT_SPECIFIER
             }
 
             if (!def.presentation1.empty() && def.presentation1[0] == 'n') {
@@ -1638,6 +1525,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 }
                 def.integerFormat = analyseIntegerPicture(integerPattern);
                 def.integerFormat.ordinal = def.ordinal;
+                def.hasIntegerFormat = true;
 
                 // Apply width specification to integerFormat (Java lines
                 // 722-738)
@@ -1655,7 +1543,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                         // width
                         def.n = def.width.second;
                         def.integerFormat.mandatoryDigits = def.n;
-                    } else {
+                    } else if (def.integerFormat.primary == Formats::DECIMAL) {
                         int64_t w = def.integerFormat.mandatoryDigits +
                                 def.integerFormat.optionalDigits;
                         if (w >= 2) {
@@ -1665,24 +1553,20 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 }
             }
 
-            // Check for invalid name modifier (Java line 818, 1137: D3133)
-            if (def.names != TCase::LOWER && def.component != 'M' &&
-                def.component != 'x' && def.component != 'F' &&
-                def.component != 'P') {
-                throw JException("D3133", 0, std::string(1, def.component));
+            // If this number directly follows another one, then the width of the
+            // previous one must be fixed for parsing. Fractional seconds are
+            // always parsed as digits.
+            if (def.hasIntegerFormat && !format.parts.empty() &&
+                format.parts.back().hasIntegerFormat &&
+                (def.integerFormat.primary == Formats::DECIMAL ||
+                 def.component == 'f')) {
+                Format& previous = format.parts.back().integerFormat;
+                previous.parseWidth = previous.mandatoryDigits;
             }
 
             if (def.component == 'Z' || def.component == 'z') {
-                // Check timezone format (Java line 846: D3134)
-                if (!def.presentation1.empty()) {
-                    int64_t numDigits = 0;
-                    for (char c : def.presentation1) {
-                        if (std::isdigit(c)) numDigits++;
-                    }
-                    if (numDigits > 4) {
-                        throw JException("D3134", 0);
-                    }
-                }
+                def.integerFormat = analyseIntegerPicture(def.presentation1);
+                def.hasIntegerFormat = true;
             }
 
             format.parts.push_back(def);
@@ -1697,18 +1581,26 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
 int64_t DateTimeUtils::parseWidth(const std::string& wm) {
     if (wm.empty() || wm == "*") {
         return -1;
-    } else {
-        return std::stoi(wm);
     }
+    // A large width would produce a long string from a small expression
+    int64_t width = 0;
+    try {
+        width = std::stoi(wm);
+    } catch (const std::out_of_range&) {
+        throw JException("D3142", 0, wm);
+    }
+    if (width > 100) throw JException("D3142", 0, wm);
+    return width;
 }
 
-std::string DateTimeUtils::formatComponent(
-    const std::chrono::system_clock::time_point& date,
-    const SpecPart& markerSpec, int64_t offsetHours, int64_t offsetMinutes) {
+std::string DateTimeUtils::formatComponent(int64_t millis,
+                                           const SpecPart& markerSpec,
+                                           int64_t offsetHours,
+                                           int64_t offsetMinutes) {
     // Port exact Java implementation from DateTimeUtils.java formatComponent
     // method (line 803)
     std::string componentValue =
-        getDateTimeFragment(date, markerSpec.component);
+        getDateTimeFragment(millis, markerSpec.component);
 
     // Apply year truncation if markerSpec.n is set (Java logic)
     if (markerSpec.component == 'Y' && markerSpec.n > 0 &&
@@ -1735,25 +1627,21 @@ std::string DateTimeUtils::formatComponent(
                 }
                 componentValue = days[dayNum];
             } else {
-                throw std::runtime_error(
-                    "Invalid name modifier for component: " +
-                    std::string(1, markerSpec.component));
+                throw JException("D3133", 0,
+                                 std::string(1, markerSpec.component));
             }
             if (markerSpec.names == TCase::UPPER) {
-                std::transform(componentValue.begin(), componentValue.end(),
-                               componentValue.begin(), ::toupper);
+                componentValue = toAsciiUpper(std::move(componentValue));
             } else if (markerSpec.names == TCase::LOWER) {
-                std::transform(componentValue.begin(), componentValue.end(),
-                               componentValue.begin(), ::tolower);
+                componentValue = toAsciiLower(std::move(componentValue));
             } else if (markerSpec.names == TCase::TITLE) {
                 // Title case: First letter uppercase, rest lowercase
                 if (!componentValue.empty()) {
-                    std::transform(componentValue.begin(), componentValue.end(),
-                                   componentValue.begin(), ::tolower);
-                    componentValue[0] = std::toupper(componentValue[0]);
+                    componentValue = toAsciiLower(std::move(componentValue));
+                    componentValue[0] = toAsciiUpper(componentValue[0]);
                 }
             }
-            if (markerSpec.width.first != -1 &&
+            if (markerSpec.width.second != -1 &&
                 componentValue.length() >
                     static_cast<size_t>(markerSpec.width.second)) {
                 componentValue =
@@ -1763,22 +1651,21 @@ std::string DateTimeUtils::formatComponent(
             int64_t intValue = std::stoi(componentValue);
             componentValue = formatInteger(intValue, markerSpec.integerFormat);
         }
-
-        // Apply width specification for integer formatting (Java line 887)
-        if (markerSpec.width.first != -1 && markerSpec.width.second != -1) {
-            if (componentValue.length() >
-                static_cast<size_t>(markerSpec.width.second)) {
-                // Truncate to maximum width
-                componentValue =
-                    componentValue.substr(0, markerSpec.width.second);
-            }
-            // Note: minimum width padding is handled by formatInteger's picture
-            // string
-        }
     } else if (markerSpec.component == 'f') {
-        int64_t intValue = std::stoi(componentValue);
-        componentValue = formatInteger(intValue, markerSpec.integerFormat);
+        if (markerSpec.hasNameFormatting) {
+            throw JException("D3133", 0, std::string(1, markerSpec.component));
+        }
+        const int64_t millis = std::stoi(componentValue);
+        componentValue =
+            markerSpec.integerFormat.primary == Formats::DECIMAL
+                ? formatFractionalSeconds(millis, markerSpec)
+                : formatInteger(millis, markerSpec.integerFormat);
     } else if (markerSpec.component == 'Z' || markerSpec.component == 'z') {
+        // Format the magnitude and add the sign once at the end, so that it is
+        // not repeated on the minutes or lost when the hours are zero
+        const bool negativeOffset = offsetHours * 100 + offsetMinutes < 0;
+        offsetHours = std::abs(offsetHours);
+        offsetMinutes = std::abs(offsetMinutes);
         int64_t offset = offsetHours * 100 + offsetMinutes;
 
         // Simple implementation: for UTC (offset 0), return "Z" if 't' modifier
@@ -1786,50 +1673,13 @@ std::string DateTimeUtils::formatComponent(
         if (offset == 0 && markerSpec.presentation2 == 't') {
             componentValue = "Z";
         } else {
-            // Match Java implementation exactly from DateTimeUtils.java line
-            // 833-851
-            if (markerSpec.integerFormat.regular ||
-                markerSpec.presentation1 == "01:01" ||
-                markerSpec.presentation1 == "0101") {
-                // Has grouping separator (like colon in "01:01") or special
-                // patterns
-                if (markerSpec.presentation1 == "01:01") {
-                    // Format as +HH:MM
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") + ":" +
-                                     formatInteger(minutes, "00");
-                } else if (markerSpec.presentation1 == "0101") {
-                    // Format as +HHMM (no colon) - for patterns like [Z0101t]
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") +
-                                     formatInteger(minutes, "00");
-                } else {
-                    componentValue =
-                        formatInteger(offset, markerSpec.integerFormat);
-                }
+            if (markerSpec.integerFormat.regular) {
+                // Hours and minutes with a separator, such as [Z01:01]
+                componentValue =
+                    formatInteger(offset, markerSpec.integerFormat);
             } else {
                 int64_t numDigits = markerSpec.integerFormat.mandatoryDigits;
-
-                // Handle special timezone formatting cases
-                if (numDigits == 0 && markerSpec.presentation1.empty()) {
-                    // Default case for [Z] - should be treated as "01:01"
-                    // format
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = formatInteger(hours, "00") + ":" +
-                                     formatInteger(minutes, "00");
-                } else if (markerSpec.presentation1 == "0") {
-                    // Special case for [Z0] - minimal format (like "-5" or
-                    // "+10")
-                    int64_t hours = offset / 100;
-                    int64_t minutes = offset % 100;
-                    componentValue = std::to_string(hours);
-                    if (minutes != 0) {
-                        componentValue += ":" + formatInteger(minutes, "00");
-                    }
-                } else if (numDigits == 1 || numDigits == 2) {
+                if (numDigits == 1 || numDigits == 2) {
                     // Format hours only, add :MM if minutes != 0
                     componentValue =
                         formatInteger(offsetHours, markerSpec.integerFormat);
@@ -1847,9 +1697,7 @@ std::string DateTimeUtils::formatComponent(
             }
 
             // Add sign prefix (Java line 850-852)
-            if (offset >= 0) {
-                componentValue = "+" + componentValue;
-            }
+            componentValue = (negativeOffset ? "-" : "+") + componentValue;
 
             if (markerSpec.component == 'z') {
                 componentValue = "GMT" + componentValue;
@@ -1862,24 +1710,91 @@ std::string DateTimeUtils::formatComponent(
         // getDateTimeFragment() always returns am/pm lower case so check for
         // UPPER here
         if (markerSpec.hasNameFormatting && markerSpec.names == TCase::UPPER) {
-            std::transform(componentValue.begin(), componentValue.end(),
-                           componentValue.begin(), ::toupper);
+            componentValue = toAsciiUpper(std::move(componentValue));
         }
     }
 
     return componentValue;
 }
 
-std::string DateTimeUtils::getDateTimeFragment(
-    const std::chrono::system_clock::time_point& date, char component) {
-    // Convert time_point64_t to tm for easier date calculations
-    std::time_t time_t_date = std::chrono::system_clock::to_time_t(date);
-    std::tm* tm_date = std::gmtime(&time_t_date);
+// The least and most digits of fractional seconds
+std::pair<int64_t, int64_t> DateTimeUtils::fractionalSecondsDigits(
+    const SpecPart& markerSpec) {
+    // The empty modifier keeps any semicolon in the picture a grouping separator
+    const Format format = analyseIntegerPicture(markerSpec.presentation1 + ";");
+    int64_t minDigits = format.mandatoryDigits;
+    int64_t maxDigits = minDigits + format.optionalDigits;
+    if (markerSpec.hasWidth) {
+        minDigits = std::max(minDigits, markerSpec.width.first);
+        maxDigits = std::max({maxDigits, minDigits, markerSpec.width.second});
+    } else if (utf8ToCodepoints(markerSpec.presentation1).size() == 1) {
+        maxDigits = 3;  // a single digit allows the full millisecond precision
+    }
+    return {minDigits, maxDigits};
+}
 
-    // Get milliseconds from time_point
-    auto duration = date.time_since_epoch();
-    auto millis =
-        std::chrono::duration_cast<std::chrono::milliseconds>(duration) % 1000;
+// Formats milliseconds as a decimal fraction of a second (XPath F&O 9.8.4.5):
+// digits are padded and truncated on the right, so 29 ms is .029 with [f1] and
+// .02 with [f01].
+std::string DateTimeUtils::formatFractionalSeconds(int64_t millis,
+                                                   const SpecPart& markerSpec) {
+    const std::vector<uint32_t> picture =
+        utf8ToCodepoints(markerSpec.presentation1);
+    // The empty modifier keeps any semicolon in the picture a grouping separator
+    const Format format = analyseIntegerPicture(markerSpec.presentation1 + ";");
+    const auto [minDigits, maxDigits] = fractionalSecondsDigits(markerSpec);
+
+    std::string fraction = leftPad(std::to_string(millis), 3, "0");
+    fraction.erase(fraction.find_last_not_of('0') + 1);
+    if (static_cast<int64_t>(fraction.length()) < minDigits) {
+        fraction.resize(minDigits, '0');
+    }
+    if (static_cast<int64_t>(fraction.length()) > maxDigits) {
+        fraction.resize(maxDigits);
+    }
+
+    // Grouping separators are placed by counting digits from the left
+    std::string result;
+    size_t digit = 0;
+    const auto appendDigit = [&]() {
+        utf8::unchecked::append(
+            static_cast<uint32_t>(format.zeroCode + fraction[digit] - '0'),
+            std::back_inserter(result));
+    };
+    for (const uint32_t c : picture) {
+        if (c == '#' || (c >= format.zeroCode && c <= format.zeroCode + 9)) {
+            if (digit < fraction.length()) appendDigit();
+            digit++;
+        } else if (digit < fraction.length()) {
+            utf8::unchecked::append(c, std::back_inserter(result));
+        }
+    }
+    for (; digit < fraction.length(); digit++) appendDigit();
+    return result;
+}
+
+std::string DateTimeUtils::getDateTimeFragment(int64_t millis, char component) {
+    // Round down to the second, so that the milliseconds are not negative before
+    // 1970. This doesn't use system_clock, whose range is only 1677 to 2262 if
+    // it counts nanoseconds, or gmtime, which fails before 1970 on Windows.
+    int64_t millisOfSecond = millis % 1000;
+    if (millisOfSecond < 0) millisOfSecond += 1000;
+    const int64_t seconds = (millis - millisOfSecond) / 1000;
+    const int64_t days = seconds / 86400;
+    std::tm date = {};
+    date.tm_year = 70;
+    date.tm_mday = 1 + static_cast<int>(days);
+    date.tm_sec = static_cast<int>(seconds - days * 86400);
+    timegm_utc(&date);  // normalizes the fields
+    const std::tm* tm_date = &date;
+
+    // An ISO week belongs to the year and to the month of its Thursday
+    auto thursdayOfWeek = [&]() {
+        std::tm thursday = date;
+        thursday.tm_mday += 4 - (date.tm_wday == 0 ? 7 : date.tm_wday);
+        timegm_utc(&thursday);
+        return thursday;
+    };
 
     std::string componentValue = "";
     switch (component) {
@@ -1902,62 +1817,18 @@ std::string DateTimeUtils::getDateTimeFragment(
             componentValue =
                 std::to_string(tm_date->tm_wday == 0 ? 7 : tm_date->tm_wday);
             break;
-        case 'W': {  // ISO week number (1-53) - match Java:
-                     // date.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)
-            int64_t isoWeek, isoYear;
-            calculateISOWeekDate(tm_date->tm_year + 1900, tm_date->tm_mon + 1,
-                                 tm_date->tm_mday, isoYear, isoWeek);
-            componentValue = std::to_string(isoWeek);
+        case 'W':  // ISO week number (1-53)
+            componentValue = std::to_string(thursdayOfWeek().tm_yday / 7 + 1);
             break;
-        }
-        case 'w': {  // week in month - match Java:
-                     // date.get(WeekFields.ISO.weekOfMonth())
-            // ISO week-of-month calculation: first week must have at least 4
-            // days in the month
-            std::tm firstOfMonth = *tm_date;
-            firstOfMonth.tm_mday = 1;
-            std::mktime(&firstOfMonth);  // normalize
-
-            int64_t firstDayOfWeek =
-                firstOfMonth.tm_wday;  // 0=Sunday, 1=Monday, etc.
-
-            // Convert to ISO: 1=Monday, 2=Tuesday, ..., 7=Sunday
-            int64_t isoFirstDay = (firstDayOfWeek == 0) ? 7 : firstDayOfWeek;
-
-            // Calculate days from Monday to first day of month
-            int64_t daysFromMonday =
-                isoFirstDay - 1;  // 0=Monday starts week, 6=Sunday starts week
-
-            // If first week has < 4 days (starts Thu, Fri, Sat, Sun), it's week
-            // 0
-            int64_t weekInMonth;
-            if (daysFromMonday >=
-                4) {  // Thursday (4), Friday (5), Saturday (6), Sunday (0->7)
-                // First few days beint64_t to week 0
-                int64_t firstMondayDay = 8 - daysFromMonday;  // Next Monday
-                if (tm_date->tm_mday < firstMondayDay) {
-                    weekInMonth = 0;
-                } else {
-                    weekInMonth = 1 + (tm_date->tm_mday - firstMondayDay) / 7;
-                }
-            } else {
-                // First week starts Monday/Tuesday/Wednesday - has >= 4 days
-                weekInMonth = 1 + (tm_date->tm_mday + daysFromMonday - 1) / 7;
-            }
-
-            componentValue = std::to_string(weekInMonth);
+        case 'w':  // week in month (1-5)
+            componentValue =
+                std::to_string((thursdayOfWeek().tm_mday - 1) / 7 + 1);
             break;
-        }
-        case 'X': {  // ISO week-based year - match Java:
-                     // date.get(IsoFields.WEEK_BASED_YEAR)
-            int64_t isoWeek, isoYear;
-            calculateISOWeekDate(tm_date->tm_year + 1900, tm_date->tm_mon + 1,
-                                 tm_date->tm_mday, isoYear, isoWeek);
-            componentValue = std::to_string(isoYear);
+        case 'X':  // ISO week-numbering year
+            componentValue = std::to_string(thursdayOfWeek().tm_year + 1900);
             break;
-        }
-        case 'x':  // month in year (same as M)
-            componentValue = std::to_string(tm_date->tm_mon + 1);
+        case 'x':  // ISO week-numbering month
+            componentValue = std::to_string(thursdayOfWeek().tm_mon + 1);
             break;
         case 'H':  // hour in day (24 hours, 0-23)
             componentValue = std::to_string(tm_date->tm_hour);
@@ -1982,7 +1853,7 @@ std::string DateTimeUtils::getDateTimeFragment(
             componentValue = std::to_string(tm_date->tm_sec);
             break;
         case 'f':  // milliseconds (0-999)
-            componentValue = std::to_string(millis.count());
+            componentValue = std::to_string(millisOfSecond);
             break;
         case 'Z':
         case 'z':
@@ -1999,361 +1870,6 @@ std::string DateTimeUtils::getDateTimeFragment(
             break;
     }
     return componentValue;
-}
-
-// Helper function to calculate ISO week date (week number and week-based year)
-// Based on ISO 8601 standard: Week 1 is the first week that contains the first
-// Thursday of the year
-void DateTimeUtils::calculateISOWeekDate(int64_t year, int64_t month, int64_t day,
-                                         int64_t& isoYear, int64_t& isoWeek) {
-    // Create a tm structure for the given date
-    std::tm date = {};
-    date.tm_year = year - 1900;
-    date.tm_mon = month - 1;
-    date.tm_mday = day;
-    std::mktime(&date);  // normalize to get tm_wday and tm_yday
-
-    // Convert tm_wday (0=Sunday) to ISO weekday (1=Monday, 7=Sunday)
-    int64_t isoWeekday = (date.tm_wday == 0) ? 7 : date.tm_wday;
-
-    // Calculate the Monday of the week containing this date
-    int64_t daysSinceMonday = isoWeekday - 1;
-    std::tm mondayOfWeek = date;
-    mondayOfWeek.tm_mday -= daysSinceMonday;
-    std::mktime(&mondayOfWeek);  // normalize
-
-    // Calculate January 4th of this year (which is always in week 1)
-    std::tm jan4 = {};
-    jan4.tm_year = year - 1900;
-    jan4.tm_mon = 0;  // January
-    jan4.tm_mday = 4;
-    std::mktime(&jan4);
-
-    // Calculate the Monday of the week containing January 4th (start of week 1)
-    int64_t jan4Weekday = (jan4.tm_wday == 0) ? 7 : jan4.tm_wday;
-    std::tm week1Monday = jan4;
-    week1Monday.tm_mday -= (jan4Weekday - 1);
-    std::mktime(&week1Monday);
-
-    // Calculate the difference in days between our Monday and week 1 Monday
-    std::time_t mondayTime = std::mktime(&mondayOfWeek);
-    std::time_t week1Time = std::mktime(&week1Monday);
-    int64_t daysDiff = static_cast<int64_t>((mondayTime - week1Time) / (24 * 3600));
-
-    // Calculate week number
-    int64_t calculatedWeek = (daysDiff / 7) + 1;
-
-    if (calculatedWeek < 1) {
-        // This date belongs to the last week of the previous year
-        isoYear = year - 1;
-        // Calculate how many weeks the previous year had
-        calculateISOWeekDate(year - 1, 12, 31, isoYear, isoWeek);
-        // isoWeek is now the last week number of previous year
-    } else if (calculatedWeek > 52) {
-        // Check if this is week 53 or belongs to week 1 of next year
-        // Calculate January 4th of next year
-        std::tm nextJan4 = {};
-        nextJan4.tm_year = year + 1 - 1900;
-        nextJan4.tm_mon = 0;
-        nextJan4.tm_mday = 4;
-        std::mktime(&nextJan4);
-
-        // Calculate Monday of week 1 of next year
-        int64_t nextJan4Weekday = (nextJan4.tm_wday == 0) ? 7 : nextJan4.tm_wday;
-        std::tm nextWeek1Monday = nextJan4;
-        nextWeek1Monday.tm_mday -= (nextJan4Weekday - 1);
-        std::mktime(&nextWeek1Monday);
-
-        std::time_t nextWeek1Time = std::mktime(&nextWeek1Monday);
-
-        if (mondayTime >= nextWeek1Time) {
-            // This date belongs to week 1 of next year
-            isoYear = year + 1;
-            isoWeek = 1;
-        } else {
-            // This is genuinely week 53 of current year
-            isoYear = year;
-            isoWeek = calculatedWeek;
-        }
-    } else {
-        // Normal case - week belongs to current year
-        isoYear = year;
-        isoWeek = calculatedWeek;
-    }
-}
-
-DateTimeUtils::PictureMatcher DateTimeUtils::generateRegex(
-    const PictureFormat& formatSpec) {
-    // Java implementation from lines 1063-1150
-    PictureMatcher matcher;
-
-    for (const SpecPart& part : formatSpec.parts) {
-        std::unique_ptr<MatcherPart> res;
-
-        if (part.type == "literal") {
-            // Java lines 1067-1077: Anonymous literal matcher
-            std::regex regexPattern(R"([.*+?^${}()|\\[\]\\])");
-            std::string escapedValue =
-                std::regex_replace(part.value, regexPattern, "\\$&");
-            res = std::make_unique<LiteralMatcherPart>(escapedValue);
-
-        } else if (part.component == 'Z' || part.component == 'z') {
-            // Java lines 1078-1109: Anonymous timezone matcher
-            bool separator = !part.integerFormat.groupingSeparators.empty() &&
-                             part.integerFormat.regular;
-            std::string regex = "";
-            if (part.component == 'z') {
-                regex = "GMT";
-            }
-            regex += "[-+][0-9]+";
-            if (separator) {
-                regex += part.integerFormat.groupingSeparators[0].character +
-                         "[0-9]+";
-            }
-
-            std::string sepChar =
-                separator && !part.integerFormat.groupingSeparators.empty()
-                    ? part.integerFormat.groupingSeparators[0].character
-                    : "";
-            res = std::make_unique<TimezoneMatcherPart>(
-                regex, part.component == 'z', separator, sepChar);
-
-        } else if (part.integerFormat.primary != Formats::SEQUENCE) {
-            // Java line 1111: Use generateRegex(component, format)
-            res = generateRegex(part.component, part.integerFormat);
-
-        } else {
-            // Java lines 1113-1144: Anonymous name lookup matcher
-            std::string regex = "[a-zA-Z]+";
-            std::unordered_map<std::string, int64_t> lookup;
-
-            if (part.component == 'M' || part.component == 'x') {
-                // Month names
-                for (size_t i = 0; i < months.size(); i++) {
-                    std::string monthName = months[i];
-                    if (part.width.first > 0 && part.width.second > 0) {
-                        monthName = monthName.substr(
-                            0, std::min(static_cast<size_t>(part.width.second),
-                                        monthName.length()));
-                    }
-                    lookup[monthName] = static_cast<int64_t>(i + 1);
-                }
-            } else if (part.component == 'F') {
-                // Day names
-                for (size_t i = 1; i < days.size(); i++) {
-                    std::string dayName = days[i];
-                    if (part.width.first > 0 && part.width.second > 0) {
-                        dayName = dayName.substr(
-                            0, std::min(static_cast<size_t>(part.width.second),
-                                        dayName.length()));
-                    }
-                    lookup[dayName] = static_cast<int64_t>(i);
-                }
-            } else if (part.component == 'P') {
-                // AM/PM
-                lookup["am"] = 0;
-                lookup["AM"] = 0;
-                lookup["pm"] = 1;
-                lookup["PM"] = 1;
-            } else {
-                throw std::runtime_error(
-                    "Invalid name modifier for component: " +
-                    std::string(1, part.component));
-            }
-
-            res = std::make_unique<NameLookupMatcherPart>(regex, lookup);
-        }
-
-        res->component = part.component;
-        matcher.parts.push_back(std::move(res));
-    }
-
-    return matcher;
-}
-
-// Concrete MatcherPart implementations (converted from Java anonymous classes)
-
-int64_t DateTimeUtils::LiteralMatcherPart::parse(const std::string& value) {
-    // Java: throw new UnsupportedOperationException();
-    throw std::runtime_error(
-        "UnsupportedOperationException: Literal parsing not supported");
-}
-
-int64_t DateTimeUtils::TimezoneMatcherPart::parse(const std::string& value) {
-    // Java implementation from lines 1090-1108
-    std::string processedValue = value;
-    if (isGMT) {
-        processedValue = value.substr(3);  // Remove "GMT"
-    }
-
-    int64_t offsetHours = 0, offsetMinutes = 0;
-    if (hasSeparator) {
-        size_t sepPos = processedValue.find(separatorChar);
-        if (sepPos != std::string::npos) {
-            offsetHours = std::stoi(processedValue.substr(0, sepPos));
-            offsetMinutes = std::stoi(processedValue.substr(sepPos + 1));
-        }
-    } else {
-        int64_t numdigits = static_cast<int64_t>(processedValue.length()) - 1;
-        if (numdigits <= 2) {
-            offsetHours = std::stoi(processedValue);
-        } else {
-            offsetHours = std::stoi(processedValue.substr(0, 3));
-            offsetMinutes = std::stoi(processedValue.substr(3));
-        }
-    }
-    return offsetHours * 60 + offsetMinutes;
-}
-
-int64_t DateTimeUtils::NameLookupMatcherPart::parse(const std::string& value) {
-    // Java implementation from line 1142: return lookup.get(value);
-    auto it = lookup.find(value);
-    if (it != lookup.end()) {
-        return it->second;
-    }
-    throw std::runtime_error("Value not found in lookup table: " + value);
-}
-
-int64_t DateTimeUtils::LettersMatcherPart::parse(const std::string& value) {
-    // Java implementation from line 1161: return lettersToDecimal(value,
-    // isUpper ? 'A' : 'a');
-    return lettersToDecimal(value, isUpper ? 'A' : 'a');
-}
-
-int64_t DateTimeUtils::RomanMatcherPart::parse(const std::string& value) {
-    // Java implementation from line 1171: return romanToDecimal(isUpper ? value
-    // : value.toUpperCase());
-    std::string processedValue = value;
-    if (!isUpper) {
-        std::transform(processedValue.begin(), processedValue.end(),
-                       processedValue.begin(), ::toupper);
-    }
-    return romanToDecimal(processedValue);
-}
-
-int64_t DateTimeUtils::WordsMatcherPart::parse(const std::string& value) {
-    // Java implementation from line 1185: return
-    // wordsToNumber(value.toLowerCase());
-    std::string lowerValue = value;
-    std::transform(lowerValue.begin(), lowerValue.end(), lowerValue.begin(),
-                   ::tolower);
-    return wordsToNumber(lowerValue);
-}
-
-int64_t DateTimeUtils::DecimalMatcherPart::parse(const std::string& value) {
-    // Java implementation from lines 1216-1236
-    std::string digits = value;
-
-    if (formatSpec.ordinal) {
-        digits = value.substr(0, value.length() - 2);
-    }
-
-    if (formatSpec.regular && !formatSpec.groupingSeparators.empty()) {
-        // Remove all instances of the grouping separator
-        const std::string& sepChar = formatSpec.groupingSeparators[0].character;
-        size_t pos = 0;
-        while ((pos = digits.find(sepChar, pos)) != std::string::npos) {
-            digits.erase(pos, sepChar.length());
-        }
-    } else {
-        // Remove all grouping separators
-        for (const auto& sep : formatSpec.groupingSeparators) {
-            size_t pos = 0;
-            while ((pos = digits.find(sep.character, pos)) !=
-                   std::string::npos) {
-                digits.erase(pos, sep.character.length());
-            }
-        }
-    }
-
-    if (formatSpec.zeroCode != 0x30) {
-        // Convert Unicode digits back to ASCII digits using utfcpp
-        std::string result;
-        for (auto it = utf8::unchecked::iterator<std::string::const_iterator>(
-                 digits.begin());
-             it.base() != digits.end(); ++it) {
-            uint32_t cp = *it;
-            if (cp >= static_cast<uint32_t>(formatSpec.zeroCode) &&
-                cp <= static_cast<uint32_t>(formatSpec.zeroCode + 9)) {
-                result.push_back(
-                    static_cast<char>('0' + (cp - formatSpec.zeroCode)));
-            } else {
-                utf8::unchecked::append(cp, std::back_inserter(result));
-            }
-        }
-        digits = result;
-    }
-
-    return std::stoi(digits);
-}
-
-std::unique_ptr<DateTimeUtils::MatcherPart> DateTimeUtils::generateRegex(
-    char component, const Format& formatSpec) {
-    // This method converts the Java switch statement that created anonymous
-    // classes
-    const bool isUpper = formatSpec.case_type == TCase::UPPER;
-
-    switch (formatSpec.primary) {
-        case Formats::LETTERS: {
-            std::string regex = isUpper ? "[A-Z]+" : "[a-z]+";
-            return std::make_unique<LettersMatcherPart>(regex, isUpper);
-        }
-
-        case Formats::ROMAN: {
-            std::string regex = isUpper ? "[MDCLXVI]+" : "[mdclxvi]+";
-            return std::make_unique<RomanMatcherPart>(regex, isUpper);
-        }
-
-        case Formats::WORDS: {
-            std::set<std::string> words;
-            for (const auto& pair : wordValues) {
-                words.insert(pair.first);
-            }
-            words.insert("and");
-            words.insert("[\\-, ]");
-
-            std::string regex = "(?:";
-            bool first = true;
-            for (const auto& word : words) {
-                if (!first) regex += "|";
-                regex += word;
-                first = false;
-            }
-            regex += ")+";
-
-            return std::make_unique<WordsMatcherPart>(regex);
-        }
-
-        case Formats::DECIMAL: {
-            std::string regex = "[0-9]+";
-
-            switch (component) {
-                case 'Y':
-                    regex = "[0-9]{2,4}";
-                    break;
-                case 'M':
-                case 'D':
-                case 'H':
-                case 'h':
-                case 'm':
-                case 's':
-                    regex = "[0-9]{1,2}";
-                    break;
-                default:
-                    break;
-            }
-
-            if (formatSpec.ordinal) {
-                regex += "(?:th|st|nd|rd)";
-            }
-
-            return std::make_unique<DecimalMatcherPart>(regex, formatSpec);
-        }
-
-        case Formats::SEQUENCE:
-        default:
-            throw std::runtime_error(Constants::ERR_MSG_SEQUENCE_UNSUPPORTED);
-    }
 }
 
 bool DateTimeUtils::isType(int64_t type, int64_t mask) {
@@ -2386,16 +1902,10 @@ int64_t DateTimeUtils::getRegularRepeat(
         factor = std::gcd(factor, indexes[i]);
     }
 
-    // Check if all positions are multiples of the factor
+    // Check that there is a separator at every multiple of the factor
+    const std::unordered_set<int64_t> positions(indexes.begin(), indexes.end());
     for (int64_t index = 1; index <= static_cast<int64_t>(indexes.size()); index++) {
-        bool found = false;
-        for (int64_t pos : indexes) {
-            if (pos == index * factor) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
+        if (positions.count(index * factor) == 0) {
             return 0;
         }
     }

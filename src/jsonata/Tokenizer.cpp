@@ -28,6 +28,7 @@
 
 #include "jsonata/JException.h"
 #include "jsonata/Utils.h"
+#include "ClassicLocale.h"
 
 namespace jsonata {
 
@@ -383,7 +384,7 @@ std::unique_ptr<Tokenizer::Token> Tokenizer::next(bool prefix) {
         if (std::regex_search(byteStart, byteEnd, match, numregex) &&
             match.position() == 0) {
             std::string numStr = match.str(0);
-            double num = std::stod(numStr);
+            double num = classicStod(numStr);
             if (!std::isnan(num) && std::isfinite(num)) {
                 // Number literals are ASCII, so byte length == codepoint length
                 position_ += numStr.length();

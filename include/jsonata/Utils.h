@@ -19,6 +19,7 @@
 #pragma once
 
 #include <any>
+#include <cstdint>
 #include <ctime>
 #include <functional>
 #include <iterator>
@@ -33,13 +34,48 @@
 
 namespace jsonata {
 
-// Cross-platform UTC time conversion: timegm on POSIX, _mkgmtime on Windows
+// UTC time conversion, like timegm: returns the seconds since the epoch and
+// normalizes the fields of tm. It is computed here since timegm fails before
+// 1900 on macOS, and _mkgmtime fails before 1970 on Windows.
 static inline std::time_t timegm_utc(std::tm* tm) {
-#if defined(_WIN32)
-    return _mkgmtime(tm);
-#else
-    return timegm(tm);
-#endif
+    const auto floorDiv = [](int64_t a, int64_t b) {
+        return a / b - (a % b < 0 ? 1 : 0);
+    };
+    // Days from 1970-01-01 to the first of the month in the proleptic Gregorian
+    // calendar, with years counted from March so that a leap day comes last
+    const auto daysToMonth = [&](int64_t year, int64_t month) {
+        const int64_t y = month < 2 ? year - 1 : year;
+        const int64_t m = (month + 10) % 12;  // 0 is March
+        return 365 * y + floorDiv(y, 4) - floorDiv(y, 100) + floorDiv(y, 400) +
+               (153 * m + 2) / 5 - 719468;
+    };
+
+    const int64_t months = (int64_t{1900} + tm->tm_year) * 12 + tm->tm_mon;
+    int64_t year = floorDiv(months, 12);
+    int64_t month = months - year * 12;
+    const int64_t time =
+        (daysToMonth(year, month) + tm->tm_mday - 1) * 86400 +
+        int64_t{3600} * tm->tm_hour + int64_t{60} * tm->tm_min + tm->tm_sec;
+
+    // Normalize the fields. The estimated year is at most one off.
+    const int64_t days = floorDiv(time, 86400);
+    const int64_t secondOfDay = time - days * 86400;
+    year = 1970 + floorDiv(days * 400, 146097);
+    while (daysToMonth(year, 0) > days) year--;
+    while (daysToMonth(year + 1, 0) <= days) year++;
+    month = 11;
+    while (daysToMonth(year, month) > days) month--;
+
+    tm->tm_year = static_cast<int>(year - 1900);
+    tm->tm_mon = static_cast<int>(month);
+    tm->tm_mday = static_cast<int>(days - daysToMonth(year, month) + 1);
+    tm->tm_hour = static_cast<int>(secondOfDay / 3600);
+    tm->tm_min = static_cast<int>(secondOfDay / 60 % 60);
+    tm->tm_sec = static_cast<int>(secondOfDay % 60);
+    tm->tm_yday = static_cast<int>(days - daysToMonth(year, 0));
+    tm->tm_wday = static_cast<int>(days + 4 - floorDiv(days + 4, 7) * 7);
+    tm->tm_isdst = 0;
+    return static_cast<std::time_t>(time);
 }
 
 // Forward declarations

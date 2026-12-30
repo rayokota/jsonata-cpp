@@ -1,13 +1,6 @@
 {
     "override": [
         {
-            "name": "function-tomillis/parseDateTime.json_6",
-            "ignoreError": true,
-            "reason": "timegm() cannot handle dates before 1900"
-        },
-        
-
-        {
             "name": "function-parseInteger/parseInteger.json_11",
             "ignoreError": true,
             "reason": "Cannot parse special chars"
@@ -56,26 +49,6 @@
             "name": "function-formatNumber/case025.json",
             "ignoreError": true,
             "reason": "formatNumber exponent not implemented"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_61",
-            "alternateResult": "Week: 0 of February",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_63",
-            "alternateResult": "Week: 0 of January",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_64",
-            "alternateResult": "Week: 5 of July",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
-        },
-        {
-            "name": "function-fromMillis/formatDateTime.json_65",
-            "alternateResult": "Week: 5 of December",
-            "reason": "Ignore formatDateTime cases + differences in Week 5 of Jan vs Week 0 of Feb"
         },
         {
             "name": "function-string/case006.json",

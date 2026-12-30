@@ -621,6 +621,22 @@ TEST_F(StringTest, undefinedArgs) {
     EXPECT_TRUE(evalExpr("'abc' ~> $split($nothing)").is_null());
 }
 
+TEST_F(StringTest, padLongPadding) {
+    std::string chars;
+    for (int i = 0; i < 50000; i++) {
+        chars += "ab";
+    }
+    const nlohmann::ordered_json input = {{"c", chars}};
+    EXPECT_EQ(Jsonata("$pad('', 100000, c)").evaluate(input), chars);
+    EXPECT_EQ(Jsonata("$pad('', -100000, c)").evaluate(input), chars);
+    EXPECT_EQ(Jsonata("$pad('x', 5, c)").evaluate(input), "xabab");
+    EXPECT_EQ(evalExpr("$pad('x', 6, 'abc')"), "xabcab");
+    EXPECT_EQ(evalExpr("$pad('x', -7, 'abc')"), "abcabcx");
+    EXPECT_EQ(evalExpr("$pad('x', 3, '')"), "x  ");
+    EXPECT_EQ(evalExpr("$pad('x', 4, '\xF0\x9F\x98\x82' & 'b')"),
+              "x\xF0\x9F\x98\x82" "b\xF0\x9F\x98\x82");
+}
+
 TEST_F(StringTest, nullArgs) {
     for (const char* expression :
          {"$substring('abc', null)", "$substring('abc', 1, null)",

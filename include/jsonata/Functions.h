@@ -164,8 +164,10 @@ class Functions {
         const std::string& timezone = "UTC");
     static std::optional<std::string> formatInteger(double value,
                                                     const std::string& picture);
-    static std::optional<int64_t> parseInteger(const std::string& value,
-                                            const std::string& picture);
+    // Returns an int64_t, a double if the number is too large for that, or
+    // nothing if the value is not a number
+    static std::any parseInteger(const std::string& value,
+                                 const std::string& picture);
 
     // Advanced functions
     static std::any functionEval(const std::string& expr,

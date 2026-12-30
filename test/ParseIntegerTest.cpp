@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
+#include <jsonata/Functions.h>
 #include <jsonata/Jsonata.h>
 #include <nlohmann/json.hpp>
 #include <jsonata/JException.h>
+#include <any>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -75,6 +78,56 @@ TEST_F(ParseIntegerTest, parseIntegerLetters) {
         Jsonata expr("$parseInteger('" + std::string(length, 'z') + "', 'a')");
         EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << length;
     }
+}
+
+TEST_F(ParseIntegerTest, parseIntegerInvalidUtf8) {
+    // must not read past the end of the text
+    for (const std::string value : {"12\xD9", "12\xFF", "12\xF0\x9F"}) {
+        EXPECT_EQ(std::any_cast<int64_t>(Functions::parseInteger(value, "0")), 12);
+    }
+}
+
+TEST_F(ParseIntegerTest, parseIntegerWordsAndRoman) {
+    const std::vector<std::tuple<std::string, std::string, double>> cases = {
+        {"twenty-one", "w", 21},
+        {"Twenty-One", "w", 21},
+        {"TWENTY-ONE", "W", 21},
+        {"one thousand, two hundred and three", "w", 1203},
+        {"three billion trillion", "w", 3e21},
+        {"XII", "I", 12},
+        {"xii", "i", 12}};
+    for (const auto& [value, picture, expected] : cases) {
+        Jsonata expr("$parseInteger('" + value + "', '" + picture + "')");
+        const auto result = expr.evaluate(nullptr);
+        ASSERT_TRUE(result.is_number()) << value;
+        EXPECT_EQ(result.get<double>(), expected) << value;
+    }
+    const std::vector<std::pair<std::string, std::string>> invalid = {
+        {"hello", "w"}, {"twelve apples", "w"}, {"-twelve", "w"},
+        {"", "w"},      {"-XII", "I"},          {"XIIfoo", "I"},
+        {"xii", "I"}};
+    for (const auto& [value, picture] : invalid) {
+        Jsonata expr("$parseInteger('" + value + "', '" + picture + "')");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << value;
+    }
+}
+
+TEST_F(ParseIntegerTest, formatIntegerSeparatorsAndRoman) {
+    const std::vector<std::tuple<std::string, std::string, std::string>> cases = {
+        {"2783", "#٬##٠", "٢٬٧٨٣"},
+        {"1234567", "#٬##٠", "١٬٢٣٤٬٥٦٧"},
+        {"1234567", "##٬##٬##٠", "١٢٬٣٤٬٥٦٧"},
+        {"123", "##,##,##0", "123"},
+        {"12345", "##,##,##0", "12,345"},
+        {"1994", "I", "MCMXCIV"},
+        {"10000001", "I", "10000001"},
+        {"-2000000000", "i", "-2000000000"}};
+    for (const auto& [value, picture, expected] : cases) {
+        Jsonata expr("$formatInteger(" + value + ", '" + picture + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), expected) << value;
+    }
+    Jsonata expr("$length($formatInteger(10000000, 'I'))");
+    EXPECT_EQ(expr.evaluate(nullptr).get<int64_t>(), 10000);
 }
 
 } // namespace jsonata

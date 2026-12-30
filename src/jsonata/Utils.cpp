@@ -331,6 +331,8 @@ std::any Utils::convertNumber(const std::any& n) {
     try {
         if (n.type() == typeid(double)) {
             double d = std::any_cast<double>(n);
+            // Converting a number outside the int64 range is undefined
+            if (!(d >= -0x1p63 && d < 0x1p63)) return d;
             int64_t l = static_cast<int64_t>(d);
             if (static_cast<double>(l) == d) {
                 // Number is not fractional

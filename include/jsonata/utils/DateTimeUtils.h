@@ -58,7 +58,8 @@ class DateTimeUtils {
     // Number to words conversion
     static std::string numberToWords(double value, bool ordinal = false);
     static int64_t wordsToNumber(const std::string& text);
-    static int64_t wordsToLong(const std::string& text);
+    // Reads a number in words, in any case. Returns NaN if it has other words.
+    static double parseWords(const std::string& value);
 
     // Roman numeral conversion
     static int64_t romanToDecimal(const std::string& roman);
@@ -228,7 +229,6 @@ class DateTimeUtils {
     static MatcherPart createMatcherPart(const SpecPart& part);
     static std::optional<std::vector<std::string>> matchParts(
         const std::vector<MatcherPart>& parts, const std::string& timestamp);
-    static double parseWords(const std::string& value);
     static double parseOffset(const std::string& value,
                               const MatcherPart& part);
     static bool isType(int64_t type, int64_t mask);

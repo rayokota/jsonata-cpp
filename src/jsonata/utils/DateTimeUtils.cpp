@@ -301,61 +301,14 @@ int64_t DateTimeUtils::wordsToNumber(const std::string& text) {
     return result;
 }
 
-int64_t DateTimeUtils::wordsToLong(const std::string& text) {
-    std::regex regex(R"(,\s|\sand\s|[\s\-])");
-    std::sregex_token_iterator iter(text.begin(), text.end(), regex, -1);
-    std::sregex_token_iterator end;
-
-    std::vector<std::string> parts;
-    for (; iter != end; ++iter) {
-        std::string part = *iter;
-        if (!part.empty()) {
-            parts.push_back(part);
-        }
-    }
-
-    std::vector<int64_t> values;
-    for (const auto& part : parts) {
-        auto it = wordValuesLong.find(part);
-        if (it != wordValuesLong.end()) {
-            values.push_back(it->second);
-        }
-    }
-
-    std::stack<int64_t> segs;
-    segs.push(0L);
-    for (int64_t value : values) {
-        if (value < 100) {
-            int64_t top = segs.top();
-            segs.pop();
-            if (top >= 1000) {
-                segs.push(top);
-                top = 0L;
-            }
-            segs.push(top + value);
-        } else {
-            int64_t top = segs.top();
-            segs.pop();
-            segs.push(top * value);
-        }
-    }
-
-    int64_t result = 0L;
-    while (!segs.empty()) {
-        result += segs.top();
-        segs.pop();
-    }
-    return result;
-}
-
 std::string DateTimeUtils::decimalToRoman(int64_t value) {
+    std::string roman;
     for (const auto& numeral : romanNumerals) {
-        if (value >= numeral.getValue()) {
-            return numeral.getLetters() +
-                   decimalToRoman(value - numeral.getValue());
+        for (; value >= numeral.getValue(); value -= numeral.getValue()) {
+            roman += numeral.getLetters();
         }
     }
-    return "";
+    return roman;
 }
 
 int64_t DateTimeUtils::romanToDecimal(const std::string& roman) {
@@ -429,13 +382,17 @@ std::string leftPad(const std::string& str, int64_t length,
     return result;
 }
 
-// Helper function to convert UTF-8 string to Unicode codepoints using utfcpp
+// Helper function to convert UTF-8 string to Unicode codepoints using utfcpp.
+// Invalid bytes are read as U+FFFD.
 std::vector<uint32_t> utf8ToCodepoints(const std::string& utf8str) {
+    std::string valid;
+    utf8::replace_invalid(utf8str.begin(), utf8str.end(),
+                          std::back_inserter(valid));
     std::vector<uint32_t> codepoints;
-    codepoints.reserve(utf8str.size());
+    codepoints.reserve(valid.size());
     for (auto it = utf8::unchecked::iterator<std::string::const_iterator>(
-             utf8str.begin());
-         it.base() != utf8str.end(); ++it) {
+             valid.begin());
+         it.base() != valid.end(); ++it) {
         codepoints.push_back(*it);
     }
     return codepoints;
@@ -592,6 +549,18 @@ DateTimeUtils::Format DateTimeUtils::analyseIntegerPicture(
     return format;
 }
 
+// The largest number formatted in Roman numerals, as in the JS reference. Larger
+// numbers are formatted with digits.
+static constexpr double kMaxRoman = 1e7;
+
+// value is a non-negative, integral double. Renders it without scientific
+// notation or a fractional part.
+static std::string toPlainDigits(double value) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(0) << value;
+    return oss.str();
+}
+
 std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     std::string formattedInteger = "";
     // Match the JS reference: value = Math.floor(value) before formatting.
@@ -607,6 +576,10 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
             break;
 
         case Formats::ROMAN:
+            if (value > kMaxRoman) {
+                formattedInteger = toPlainDigits(value);
+                break;
+            }
             formattedInteger = decimalToRoman(static_cast<int64_t>(value));
             if (format.case_type == TCase::UPPER) {
                 std::transform(formattedInteger.begin(), formattedInteger.end(),
@@ -626,13 +599,7 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
             break;
 
         case Formats::DECIMAL: {
-            // value is a non-negative, integral double here; render it as a
-            // plain decimal string (no scientific notation, no fractional part).
-            {
-                std::ostringstream oss;
-                oss << std::fixed << std::setprecision(0) << value;
-                formattedInteger = oss.str();
-            }
+            formattedInteger = toPlainDigits(value);
 
             // Pad with zeros if needed
             int64_t padLength = format.mandatoryDigits -
@@ -640,24 +607,6 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
             if (padLength > 0) {
                 formattedInteger =
                     leftPad(formattedInteger, format.mandatoryDigits, "0");
-            }
-
-            // Handle different zero codes (Unicode digit groups)
-            if (format.zeroCode != 0x30) {
-                std::string result;
-                for (char c : formattedInteger) {
-                    if (c >= '0' && c <= '9') {
-                        // Convert ASCII digit to corresponding Unicode digit
-                        int64_t digitValue = c - '0';
-                        uint32_t unicodeDigit =
-                            static_cast<uint32_t>(format.zeroCode + digitValue);
-                        utf8::unchecked::append(unicodeDigit,
-                                                std::back_inserter(result));
-                    } else {
-                        result += c;
-                    }
-                }
-                formattedInteger = result;
             }
 
             // Add grouping separators
@@ -682,6 +631,25 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
                         formattedInteger.insert(pos, separator.character);
                     }
                 }
+            }
+
+            // Handle different zero codes (Unicode digit groups), after the
+            // separators because these digits are several bytes long
+            if (format.zeroCode != 0x30) {
+                std::string result;
+                for (char c : formattedInteger) {
+                    if (c >= '0' && c <= '9') {
+                        // Convert ASCII digit to corresponding Unicode digit
+                        int64_t digitValue = c - '0';
+                        uint32_t unicodeDigit =
+                            static_cast<uint32_t>(format.zeroCode + digitValue);
+                        utf8::unchecked::append(unicodeDigit,
+                                                std::back_inserter(result));
+                    } else {
+                        result += c;
+                    }
+                }
+                formattedInteger = result;
             }
 
             // Add ordinal suffix

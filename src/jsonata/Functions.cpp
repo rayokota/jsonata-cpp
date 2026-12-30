@@ -1361,8 +1361,7 @@ Functions::getFunctionRegistry() {
                          return std::any();
                      auto value = std::any_cast<std::string>(args[0]);
                      auto picture = std::any_cast<std::string>(args[1]);
-                     auto result = parseInteger(value, picture);
-                     return result ? std::any(*result) : std::any();
+                     return parseInteger(value, picture);
                  },
                  "<s-s:n>")},
 
@@ -4888,16 +4887,16 @@ std::optional<std::string> Functions::formatInteger(
     }
 }
 
-std::optional<int64_t> Functions::parseInteger(const std::string& value,
-                                            const std::string& picture) {
+std::any Functions::parseInteger(const std::string& value,
+                                 const std::string& picture) {
     // Match Java implementation exactly from Functions.java line 2297
 
     // Handle empty picture string by trying default decimal parsing
     if (picture.empty()) {
         try {
-            return std::stol(value);
+            return static_cast<int64_t>(std::stol(value));
         } catch (...) {
-            return std::nullopt;
+            return std::any();
         }
     }
 
@@ -4922,41 +4921,40 @@ std::optional<int64_t> Functions::parseInteger(const std::string& value,
             return utils::DateTimeUtils::lettersToDecimal(value,
                                                           processedPicture[0]);
         } catch (const std::out_of_range&) {
-            return std::nullopt;
+            return std::any();
         }
     }
 
     // Handle Roman numeral formats
-    if (processedPicture == "i") {
-        std::string upperValue = value;
-        std::transform(upperValue.begin(), upperValue.end(), upperValue.begin(),
-                       ::toupper);
-        return utils::DateTimeUtils::romanToDecimal(upperValue);
-    }
-    if (processedPicture == "I") {
-        return utils::DateTimeUtils::romanToDecimal(value);
+    if (processedPicture == "i" || processedPicture == "I") {
+        std::string roman = value;
+        if (processedPicture == "i") {
+            std::transform(roman.begin(), roman.end(), roman.begin(),
+                           ::toupper);
+        }
+        if (roman.find_first_not_of("MDCLXVI") != std::string::npos) {
+            return std::any();
+        }
+        return utils::DateTimeUtils::romanToDecimal(roman);
     }
 
     // Handle word formats
-    if (processedPicture == "w") {
-        return utils::DateTimeUtils::wordsToLong(value);
-    }
-    if (processedPicture == "W" || processedPicture == "wW" ||
-        processedPicture == "Ww") {
-        std::string lowerValue = value;
-        std::transform(lowerValue.begin(), lowerValue.end(), lowerValue.begin(),
-                       ::tolower);
-        return utils::DateTimeUtils::wordsToLong(lowerValue);
+    if (processedPicture == "w" || processedPicture == "W" ||
+        processedPicture == "wW" || processedPicture == "Ww") {
+        const double number = utils::DateTimeUtils::parseWords(value);
+        if (!std::isfinite(number)) return std::any();
+        if (number >= 0x1p63) return number;
+        return static_cast<int64_t>(number);
     }
 
     // Handle decimal patterns like "0", "000", "#,##0", etc.
     const std::optional<std::string> digits =
         utils::DateTimeUtils::toAsciiDigits(value, picture);
     try {
-        return std::stol(digits ? *digits : value);
+        return static_cast<int64_t>(std::stol(digits ? *digits : value));
     } catch (...) {
         // Java implementation returns null for parsing errors (line 2342)
-        return std::nullopt;
+        return std::any();
     }
 }
 

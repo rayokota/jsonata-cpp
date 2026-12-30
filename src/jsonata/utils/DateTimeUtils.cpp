@@ -330,26 +330,17 @@ int64_t DateTimeUtils::romanToDecimal(const std::string& roman) {
     return decimal;
 }
 
-std::string DateTimeUtils::decimalToLetters(int64_t value,
+// Operates on double, like the JS reference, for numbers beyond the int64 range
+std::string DateTimeUtils::decimalToLetters(double value,
                                             const std::string& aChar) {
-    // Match Java implementation exactly: Vector<String> letters = new
-    // Vector<>();
-    std::vector<std::string> letters;
-    char aCode = aChar[0];
-    while (value > 0) {
-        // Java: letters.insertElementAt(Character.toString((char) ((value - 1)
-        // % 26 + aCode)), 0);
-        letters.insert(
-            letters.begin(),
-            std::string(1, static_cast<char>((value - 1) % 26 + aCode)));
-        value = (value - 1) / 26;
+    std::string letters;
+    while (value > 0 && std::isfinite(value)) {
+        letters += static_cast<char>(
+            aChar[0] + static_cast<int>(std::fmod(value - 1, 26)));
+        value = std::floor((value - 1) / 26);
     }
-    // Java: return letters.stream().reduce("", (a, b) -> a + b);
-    std::string result;
-    for (const auto& letter : letters) {
-        result += letter;
-    }
-    return result;
+    std::reverse(letters.begin(), letters.end());
+    return letters;
 }
 
 int64_t DateTimeUtils::lettersToDecimal(const std::string& letters, char aChar) {
@@ -571,7 +562,7 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
     switch (format.primary) {
         case Formats::LETTERS:
             formattedInteger =
-                decimalToLetters(static_cast<int64_t>(value),
+                decimalToLetters(value,
                                  format.case_type == TCase::UPPER ? "A" : "a");
             break;
 

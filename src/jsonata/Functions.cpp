@@ -4887,17 +4887,29 @@ std::optional<std::string> Functions::formatInteger(
     }
 }
 
+// The integer that the text starts with: an int64_t, a double if it is too large
+// for that, or nothing if there is no integer
+static std::any parseLeadingInteger(const std::string& text) {
+    try {
+        return static_cast<int64_t>(std::stoll(text));
+    } catch (const std::out_of_range&) {
+        const size_t start = text.find_first_not_of(" \t\n\v\f\r");
+        const size_t end = text.find_first_not_of("0123456789", start + 1);
+        const double number =
+            std::strtod(text.substr(start, end - start).c_str(), nullptr);
+        return std::isfinite(number) ? std::any(number) : std::any();
+    } catch (const std::invalid_argument&) {
+        return std::any();
+    }
+}
+
 std::any Functions::parseInteger(const std::string& value,
                                  const std::string& picture) {
     // Match Java implementation exactly from Functions.java line 2297
 
     // Handle empty picture string by trying default decimal parsing
     if (picture.empty()) {
-        try {
-            return static_cast<int64_t>(std::stol(value));
-        } catch (...) {
-            return std::any();
-        }
+        return parseLeadingInteger(value);
     }
 
     // Handle picture string formats
@@ -4908,12 +4920,8 @@ std::any Functions::parseInteger(const std::string& value,
         throw JException("D3130", 0);
     }
 
-    // Remove ordinal suffix ";o" if present
-    if (processedPicture.length() >= 2 &&
-        processedPicture.substr(processedPicture.length() - 2) == ";o") {
-        processedPicture =
-            processedPicture.substr(0, processedPicture.length() - 2);
-    }
+    // Remove the format modifier, such as ";o" or ";o(-er)"
+    processedPicture = processedPicture.substr(0, processedPicture.rfind(';'));
 
     // Handle spreadsheet column formats
     if (processedPicture == "a" || processedPicture == "A") {
@@ -4950,12 +4958,7 @@ std::any Functions::parseInteger(const std::string& value,
     // Handle decimal patterns like "0", "000", "#,##0", etc.
     const std::optional<std::string> digits =
         utils::DateTimeUtils::toAsciiDigits(value, picture);
-    try {
-        return static_cast<int64_t>(std::stol(digits ? *digits : value));
-    } catch (...) {
-        // Java implementation returns null for parsing errors (line 2342)
-        return std::any();
-    }
+    return parseLeadingInteger(digits ? *digits : value);
 }
 
 std::any Functions::functionEval(const std::string& expr,

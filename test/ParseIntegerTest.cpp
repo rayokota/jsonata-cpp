@@ -130,4 +130,38 @@ TEST_F(ParseIntegerTest, formatIntegerSeparatorsAndRoman) {
     EXPECT_EQ(expr.evaluate(nullptr).get<int64_t>(), 10000);
 }
 
+TEST_F(ParseIntegerTest, integersBeyondInt64) {
+    const std::vector<std::tuple<std::string, std::string, double>> cases = {
+        {"99999999999999999999", "0", 1e20},
+        {"-99999999999999999999", "0", -1e20},
+        {" 150,000,000,000,000,000,000", "#,##0", 1.5e20},
+        {"99999999999999999999e5", "0", 1e20},
+        {"9223372036854775807", "0", 9223372036854775807.0}};
+    for (const auto& [value, picture, expected] : cases) {
+        Jsonata expr("$parseInteger('" + value + "', '" + picture + "')");
+        const auto result = expr.evaluate(nullptr);
+        ASSERT_TRUE(result.is_number()) << value;
+        EXPECT_EQ(result.get<double>(), expected) << value;
+    }
+    // larger than any double
+    EXPECT_FALSE(Functions::parseInteger(std::string(400, '9'), "0").has_value());
+
+    Jsonata letters("$formatInteger(1e19, 'A')");
+    EXPECT_EQ(letters.evaluate(nullptr).get<std::string>(), "CZTMZYGCWNYOQK");
+}
+
+TEST_F(ParseIntegerTest, parseIntegerOrdinalModifier) {
+    const std::vector<std::tuple<std::string, std::string, int64_t>> cases = {
+        {"twenty-first", "w;o", 21},
+        {"twenty-first", "w;o(-er)", 21},
+        {"AB", "A;o(-er)", 28},
+        {"XII", "I;o(-er)", 12},
+        {"12th", "0;o(-en)", 12},
+        {"1,234", "#,##0;c", 1234}};
+    for (const auto& [value, picture, expected] : cases) {
+        Jsonata expr("$parseInteger('" + value + "', '" + picture + "')");
+        EXPECT_EQ(expr.evaluate(nullptr), expected) << picture;
+    }
+}
+
 } // namespace jsonata

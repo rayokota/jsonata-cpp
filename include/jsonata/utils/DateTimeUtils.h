@@ -67,7 +67,7 @@ class DateTimeUtils {
 
     // Letter-based number conversion
     static int64_t lettersToDecimal(const std::string& letters, char aChar);
-    static std::string decimalToLetters(int64_t value, const std::string& aChar);
+    static std::string decimalToLetters(double value, const std::string& aChar);
 
     // Integer formatting
     static std::string formatInteger(double value, const std::string& picture);

@@ -35,6 +35,7 @@ class StdRegex : public IRegex {
 
   private:
     std::regex regex_;
+    bool hasAnchor_;  // whether the pattern has a ^ outside of a [^...]
     static RegexMatch toRegexMatch(const std::smatch& m);
 };
 

@@ -668,4 +668,37 @@ TEST_F(StringTest, nullArgMessage) {
     }
 }
 
+TEST_F(StringTest, replaceWithAnchor) {
+    EXPECT_EQ(evalExpr("$replace('aab', /^a/, 'x')"), "xab");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|b/, 'x')"), "xax");
+    EXPECT_EQ(evalExpr("$replace('aab', /[^b]/, 'x')"), "xxb");
+    EXPECT_EQ(evalExpr("$replace('aab', /\\ba/, 'x')"), "xab");
+}
+
+TEST_F(StringTest, replaceWithLimit) {
+    // The replaced text is not searched again
+    EXPECT_EQ(evalExpr("$replace('abc', /[a-c]/, 'x$0', 2)"), "xaxbc");
+    EXPECT_EQ(evalExpr("$replace('bbbb', /b/, 'xb', 2)"), "xbxbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'xb', 2)"), "xbxbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', /b/, 'x', 1.5)"), "xxbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'x', 0)"), "bbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'x', 9)"), "xxxx");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a/, 'x', 2)"), "xab");
+    // A string is not a regular expression, and has no groups
+    EXPECT_EQ(evalExpr("$replace('a.b.c', '.', '$0', 1)"), "a$0b.c");
+    EXPECT_EQ(evalExpr("$replace('hello', /l/, function($m) { "
+                       "$uppercase($m.match) }, 1)"),
+              "heLlo");
+    EXPECT_EQ(evalExpr("$replace('hello', /l/, function($m) { 1 }, 0)"),
+              "hello");
+    for (const char* limit : {"-1", "-0.5", "-2"}) {
+        try {
+            evalExpr("$replace('abc', 'b', 'x', " + std::string(limit) + ")");
+            ADD_FAILURE() << "Expected JException for " << limit;
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "D3011") << limit;
+        }
+    }
+}
+
 } // namespace jsonata

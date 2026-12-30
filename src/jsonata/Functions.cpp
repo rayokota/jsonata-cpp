@@ -1206,9 +1206,9 @@ Functions::getFunctionRegistry() {
                      // Don't check !args[3].has_value() here - missing 4th
                      // argument is valid (optional)
 
-                     int64_t limit = (args.size() >= 4 && isNumber(args[3]))
-                                     ? Utils::toLong(args[3])
-                                     : -1;
+                     const int64_t limit = args.size() >= 4 && isNumber(args[3])
+                                               ? toMatchLimit(args[3], "D3011")
+                                               : -1;
                      auto result = replace(str, args[1], args[2], limit);
                      return result ? std::any(*result) : std::any();
                  },
@@ -2772,12 +2772,26 @@ bool Functions::contains(const std::string& str, const std::any& token) {
     }
 }
 
+// The largest number of matches for a limit, which may have a fraction
+int64_t Functions::toMatchLimit(const std::any& limit,
+                                const std::string& negativeError) {
+    const double value = Utils::toDouble(limit);
+    if (value < 0) throw JException(negativeError, -1);
+    return static_cast<int64_t>(std::ceil(std::min(value, 1e15)));
+}
+
 std::optional<std::string> Functions::replace(const std::string& str,
                                               const std::any& pattern,
                                               const std::any& replacement,
                                               int64_t limit) {
     if (str.empty()) {
         return std::nullopt;
+    }
+
+    // -1 stands for no limit
+    if (limit < -1) {
+        throw JException("D3011", -1);  // Fourth argument of replace function
+                                        // must evaluate to a positive number
     }
 
     try {
@@ -2787,7 +2801,7 @@ std::optional<std::string> Functions::replace(const std::string& str,
             if (pattern.type() == typeid(std::shared_ptr<IRegex>)) {
                 auto regex = std::any_cast<std::shared_ptr<IRegex>>(pattern);
                 // Use thread-local instance (matching Java implementation)
-                return safeReplaceAllFn(str, regex, replacement);
+                return safeReplaceAllFn(str, regex, replacement, limit);
             }
             // For string patterns with function replacement, would need more
             // complex logic
@@ -2809,29 +2823,7 @@ std::optional<std::string> Functions::replace(const std::string& str,
         // Handle regex patterns
         if (pattern.type() == typeid(std::shared_ptr<IRegex>)) {
             auto regex = std::any_cast<std::shared_ptr<IRegex>>(pattern);
-
-            if (limit == -1) {
-                // No limit specified - replace all occurrences (Java default
-                // behavior)
-                return safeReplaceAll(str, regex, replaceStr);
-            }
-
-            // Java reference: check negative limit (but -1 is special case for
-            // unlimited)
-            if (limit < 0) {
-                throw JException("D3011",
-                                 -1);  // Fourth argument of replace function
-                                       // must evaluate to a positive number
-            }
-
-            // Java reference: exact logic - for (int i=0; i<limit; i++)
-            // When limit is 0, the loop never executes, so no replacements
-            // happen
-            std::string result = str;
-            for (int64_t i = 0; i < limit; i++) {
-                result = safeReplaceFirst(result, regex, replaceStr);
-            }
-            return result;
+            return safeReplaceAll(str, regex, replaceStr, limit);
         }
 
         // Handle string patterns
@@ -2849,52 +2841,17 @@ std::optional<std::string> Functions::replace(const std::string& str,
             searchStr = *patternStr;
         }
 
-        if (limit == -1) {
-            // No limit specified - replace all occurrences (Java default
-            // behavior) Java uses String.replace for this path (literal
-            // replacement)
-            std::string result = str;
-            size_t pos = 0;
-            while ((pos = result.find(searchStr, pos)) != std::string::npos) {
-                result.replace(pos, searchStr.length(), replaceStr);
-                pos += replaceStr.length();
-            }
-            return result;
+        // The replaced text is not searched again
+        std::string result;
+        size_t start = 0;
+        for (int64_t count = 0; count != limit; count++) {
+            const size_t pos = str.find(searchStr, start);
+            if (pos == std::string::npos) break;
+            result.append(str, start, pos - start);
+            result += replaceStr;
+            start = pos + searchStr.length();
         }
-
-        // Java reference: check negative limit (but -1 is special case for
-        // unlimited)
-        if (limit < 0) {
-            throw JException("D3011",
-                             -1);  // Fourth argument of replace function must
-                                   // evaluate to a positive number
-        }
-
-        // Java reference for limited replacements with a string pattern uses
-        // regex-based replaceFirst i.e., String.replaceFirst(String regex,
-        // String replacement) Compile the string pattern as a regex and apply
-        // safeReplaceFirst repeatedly
-        std::string result = str;
-        auto* jsonataInstance = Jsonata::getCurrentInstance();
-        RegexEngine engine =
-            jsonataInstance ? jsonataInstance->getRegexEngine() : defaultRegexEngine();
-        try {
-            auto regex = engine(searchStr, RegexFlags{});
-            for (int64_t i = 0; i < limit; i++) {
-                result = safeReplaceFirst(result, regex, replaceStr);
-            }
-            return result;
-        } catch (const std::exception&) {
-            // If pattern is not a valid regex, fall back to literal first-only
-            // replacements
-            for (int64_t i = 0; i < limit; i++) {
-                size_t pos = result.find(searchStr);
-                if (pos == std::string::npos) break;
-                result.replace(pos, searchStr.length(), replaceStr);
-            }
-            return result;
-        }
-
+        result.append(str, start);
         return result;
     } catch (const std::bad_any_cast&) {
         return str;
@@ -5192,8 +5149,7 @@ std::string Functions::safeReplacement(const std::string& replacement) {
 std::string Functions::expandReplacement(const std::string& repl,
                                          const RegexMatch& match) {
     // Manual implementation to match Java semantics for $-expansion and
-    // handling of ambiguous group references like $18 and $123. Shared by
-    // safeReplaceAll and safeReplaceFirst.
+    // handling of ambiguous group references like $18 and $123.
     std::string out;
     out.reserve(repl.size());
     // max capturing group index (exclude 0, the full match)
@@ -5277,7 +5233,8 @@ std::string Functions::expandReplacement(const std::string& repl,
 
 std::string Functions::safeReplaceAll(const std::string& str,
                                       const std::shared_ptr<IRegex>& pattern,
-                                      const std::string& replacement) {
+                                      const std::string& replacement,
+                                      int64_t limit) {
     std::string result;
     result.reserve(str.size());
     std::string prepared = safeReplacement(replacement);
@@ -5286,7 +5243,9 @@ std::string Functions::safeReplaceAll(const std::string& str,
     // all of them up front with findAll -- avoids holding every match in
     // memory simultaneously for inputs with many matches.
     size_t lastEnd = 0;
-    while (auto m = pattern->findFirst(str, lastEnd)) {
+    for (int64_t count = 0; count != limit; count++) {
+        const auto m = pattern->findFirst(str, lastEnd);
+        if (!m) break;
         // Guard against zero-length matches to avoid infinite loops
         if (m->length == 0) {
             // Append the remainder and stop (aligns with override behavior)
@@ -5305,31 +5264,9 @@ std::string Functions::safeReplaceAll(const std::string& str,
     return result;
 }
 
-std::string Functions::safeReplaceFirst(const std::string& str,
-                                        const std::shared_ptr<IRegex>& pattern,
-                                        const std::string& replacement) {
-    auto m = pattern->findFirst(str);
-    if (!m) {
-        return str;
-    }
-
-    // Guard against zero-length match
-    if (m->length == 0) {
-        return str;
-    }
-
-    std::string prepared = safeReplacement(replacement);
-    std::string res;
-    res.reserve(str.size());
-    res.append(str.substr(0, m->position));
-    res += expandReplacement(prepared, *m);
-    res.append(str.substr(m->position + m->length));
-    return res;
-}
-
 std::string Functions::safeReplaceAllFn(const std::string& str,
                                         const std::shared_ptr<IRegex>& pattern,
-                                        const std::any& func) {
+                                        const std::any& func, int64_t limit) {
     // Following Java implementation: Functions.java lines 844-859
     // Stream matches one at a time via findFirst rather than materializing
     // all of them up front with findAll.
@@ -5337,7 +5274,9 @@ std::string Functions::safeReplaceAllFn(const std::string& str,
     size_t searchPos = 0;
     std::string finalResult;
 
-    while (auto matchOpt = pattern->findFirst(str, searchPos)) {
+    for (int64_t count = 0; count != limit; count++) {
+        const auto matchOpt = pattern->findFirst(str, searchPos);
+        if (!matchOpt) break;
         const RegexMatch& match = *matchOpt;
         // Advance the search position past zero-length matches (matching
         // IRegex::findAll's own behavior) so we don't loop forever

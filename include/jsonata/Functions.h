@@ -228,15 +228,16 @@ class Functions {
                               int64_t length = -1);
     static int64_t getUnicodeLength(const std::string& str);
     static std::string safeReplacement(const std::string& replacement);
+    static int64_t toMatchLimit(const std::any& limit,
+                                const std::string& negativeError);
+    // A limit of -1 stands for no limit
     static std::string safeReplaceAll(const std::string& str,
                                       const std::shared_ptr<IRegex>& pattern,
-                                      const std::string& replacement);
-    static std::string safeReplaceFirst(const std::string& str,
-                                        const std::shared_ptr<IRegex>& pattern,
-                                        const std::string& replacement);
+                                      const std::string& replacement,
+                                      int64_t limit);
     static std::string safeReplaceAllFn(const std::string& str,
                                         const std::shared_ptr<IRegex>& pattern,
-                                        const std::any& func);
+                                        const std::any& func, int64_t limit);
     static std::string expandReplacement(const std::string& replacement,
                                          const RegexMatch& match);
     static nlohmann::ordered_map<std::string, std::any> toJsonataMatch(

@@ -34,10 +34,28 @@ std::regex_constants::syntax_option_type toSyntaxOptions(RegexFlags flags) {
     return options;
 }
 
+bool hasStartAnchor(const std::string& pattern) {
+    bool inClass = false;
+    for (size_t i = 0; i < pattern.size(); i++) {
+        const char c = pattern[i];
+        if (c == '\\') {
+            i++;  // skip the escaped character
+        } else if (inClass) {
+            inClass = c != ']';
+        } else if (c == '[') {
+            inClass = true;
+        } else if (c == '^') {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 StdRegex::StdRegex(const std::string& pattern, RegexFlags flags)
-    : regex_(classicRegex(pattern, toSyntaxOptions(flags))) {}
+    : regex_(classicRegex(pattern, toSyntaxOptions(flags))),
+      hasAnchor_(hasStartAnchor(pattern)) {}
 
 RegexMatch StdRegex::toRegexMatch(const std::smatch& m) {
     RegexMatch result;
@@ -69,9 +87,13 @@ std::optional<RegexMatch> StdRegex::findFirst(const std::string& str, size_t pos
     // start of input (match_not_bol), so ^ and word-boundary constructs are
     // evaluated relative to the whole string, not to `pos` -- matching what
     // std::sregex_iterator does internally between successive matches.
-    auto flags = pos == 0 ? std::regex_constants::match_default
-                          : std::regex_constants::match_not_bol |
-                                std::regex_constants::match_prev_avail;
+    auto flags = std::regex_constants::match_default;
+    if (pos > 0) {
+        flags |= std::regex_constants::match_not_bol;
+        // match_not_bol is ignored together with match_prev_avail, and then
+        // some standard libraries let ^ match at `pos`
+        if (!hasAnchor_) flags |= std::regex_constants::match_prev_avail;
+    }
     if (!std::regex_search(begin, str.cend(), m, regex_, flags)) {
         return std::nullopt;
     }

@@ -75,9 +75,9 @@ std::string Signature::getSymbol(const std::any &value) {
         return "s";
     }
 
-    // Treat explicit JSON null sentinel as missing for signature validation
+    // JSON null is a value, not a missing argument
     if (Utils::isNullValue(value)) {
-        return "m";
+        return "l";
     }
 
     // Check for numeric types

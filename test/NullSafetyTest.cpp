@@ -29,17 +29,20 @@ TEST_F(NullSafetyTest, testNullSafety) {
     r = Jsonata("$keys(null)").evaluate(nullptr);
     EXPECT_TRUE(r.is_null());
 
-    r = Jsonata("$map(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$filter(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$single(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$reduce(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
+    // null is a value, not a missing argument
+    const std::vector<std::vector<std::string>> errors = {
+        {"$map(null, $uppercase)", "T0410"},
+        {"$filter(null, $uppercase)", "T0410"},
+        {"$single(null, $uppercase)", "T0410"},
+        {"$reduce(null, $uppercase)", "D3050"}};
+    for (const auto& c : errors) {
+        try {
+            Jsonata(c[0]).evaluate(nullptr);
+            ADD_FAILURE() << c[0];
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c[1]) << c[0];
+        }
+    }
 
     r = Jsonata("$lookup(null, 'anykey')").evaluate(nullptr);
     EXPECT_TRUE(r.is_null());

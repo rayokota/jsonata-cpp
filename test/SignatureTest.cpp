@@ -31,7 +31,7 @@ TEST_F(SignatureTest, testParametersAreConvertedToArrays) {
                 const auto& arr = std::any_cast<Utils::JList>(a);
                 if (arr.empty()) return "[null]";
                 const auto& el = arr[0];
-                if (!el.has_value()) return "[null]";
+                if (!el.has_value() || Utils::isNullValue(el)) return "[null]";
                 if (el.type() == typeid(double)) return "[" + std::to_string(static_cast<int>(std::any_cast<double>(el))) + "]";
                 if (el.type() == typeid(long long)) return "[" + std::to_string(std::any_cast<long long>(el)) + "]";
                 if (el.type() == typeid(long)) return "[" + std::to_string(std::any_cast<long>(el)) + "]";
@@ -54,6 +54,34 @@ TEST_F(SignatureTest, testParametersAreConvertedToArrays) {
     auto result = expr.evaluate(nullptr);
     ASSERT_TRUE(result.is_string());
     EXPECT_EQ(result.get<std::string>(), "[[1], [null], [3], [null]]");
+}
+
+TEST_F(SignatureTest, testNullArgument) {
+    // null is a value, not a missing argument
+    const auto input = nlohmann::ordered_json::parse(R"({"a":null,"b":[null,1]})");
+    for (const std::string f : {"$sum", "$max", "$min", "$average", "$join", "$merge"}) {
+        for (const std::string& e :
+             {f + "(a)", f + "(null)", f + "(b)", f + "(b[0])", "a ~> " + f, "a ~> " + f + "()"}) {
+            try {
+                Jsonata(e).evaluate(input);
+                ADD_FAILURE() << e;
+            } catch (const JException& ex) {
+                EXPECT_EQ(ex.getError(), "T0412") << e;
+            }
+        }
+        // a missing argument is still allowed
+        EXPECT_TRUE(Jsonata(f + "(missing)").evaluate(input).is_null()) << f;
+    }
+    EXPECT_EQ(Jsonata("$count(a)").evaluate(input).dump(), "1");
+    EXPECT_EQ(Jsonata("function($x)<l:l>{[$x]}(a)").evaluate(input).dump(), "[null]");
+    EXPECT_THROW(Jsonata("function($x)<n:n>{$x}(a)").evaluate(input), JException);
+}
+
+TEST_F(SignatureTest, testAppliedSingleValueIsConvertedToArray) {
+    const auto input = nlohmann::ordered_json::parse(R"({"a":true})");
+    for (const std::string e : {"true ~> $reverse", "a ~> $reverse", "a ~> $reverse()", "$reverse(a)", "a ~> $sort"}) {
+        EXPECT_EQ(Jsonata(e).evaluate(input).dump(), "[true]") << e;
+    }
 }
 
 TEST_F(SignatureTest, testError) {

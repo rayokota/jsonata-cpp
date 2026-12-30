@@ -2997,15 +2997,6 @@ std::any Jsonata::applyInner(const std::any& proc, const Utils::JList& args,
         if (proc.type() == typeid(JFunction)) {
             auto jfunc = std::any_cast<JFunction>(proc);
             if (jfunc.implementation) {
-                // handling special case: when calling a function with args =
-                // [undefined] Javascript will convert to undefined (without
-                // array) - Java lines 1739-1741
-                Utils::JList validatedArgs = args;
-                if (args.size() == 1 && !args[0].has_value()) {
-                    // validatedArgs = null; // In Java this sets to null, in
-                    // C++ we keep the empty vector
-                }
-
                 // Call the function - Java line 1743: result =
                 // ((JFunction)proc).call(input, (List)validatedArgs);
                 return jfunc.implementation(validatedArgs, input, environment);

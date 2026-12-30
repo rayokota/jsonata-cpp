@@ -445,7 +445,7 @@ TEST_F(StringTest, evalRegexCheckAnswerDataTest) {
     EXPECT_EQ(result["start"].get<long long>(), 2);
     EXPECT_EQ(result["end"].get<long long>(), 3);
     ASSERT_TRUE(result["groups"].is_array());
-    EXPECT_EQ(result["groups"][0].get<std::string>(), "l");
+    EXPECT_TRUE(result["groups"].empty());
 }
 
 TEST_F(StringTest, evalRegexCallNextTest) {
@@ -456,7 +456,7 @@ TEST_F(StringTest, evalRegexCallNextTest) {
     EXPECT_EQ(result["start"].get<long long>(), 3);
     EXPECT_EQ(result["end"].get<long long>(), 4);
     ASSERT_TRUE(result["groups"].is_array());
-    EXPECT_EQ(result["groups"][0].get<std::string>(), "l");
+    EXPECT_TRUE(result["groups"].empty());
 }
 
 TEST_F(StringTest, DISABLED_replaceTest) {
@@ -714,6 +714,15 @@ TEST_F(StringTest, splitKeepsEmptyStrings) {
     EXPECT_EQ(split("'a,b,c', ',', 1.5"), R"(["a"])");
     EXPECT_EQ(split("'abc', /x/"), R"(["abc"])");
     EXPECT_EQ(split("'a, b;c', /\\s*(,|;)\\s*/"), R"(["a","b","c"])");
+}
+
+TEST_F(StringTest, regexCalledAsFunctionReturnsGroups) {
+    EXPECT_EQ(evalExpr("('xabcd' ~> /(a)(b)|(c)(d)/).groups").dump(),
+              R"(["a","b",null,null])");
+    EXPECT_EQ(evalExpr("('xabcd' ~> /(a)(b)|(c)(d)/).next().groups").dump(),
+              R"([null,null,"c","d"])");
+    EXPECT_EQ(evalExpr("('hello' ~> /l/).groups").dump(), "[]");
+    EXPECT_EQ(evalExpr("('hello' ~> /l/).match"), "l");
 }
 
 } // namespace jsonata

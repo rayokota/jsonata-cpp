@@ -2939,7 +2939,9 @@ static std::any regexClosure(std::shared_ptr<RegexState> state) {
     result["start"] = static_cast<long long>(match->position);
     result["end"] = static_cast<long long>(match->position + match->length);
     Utils::JList groups;
-    groups.push_back(match->text);
+    for (const auto& group : match->groups) {
+        groups.push_back(group ? std::any(*group) : std::any{});
+    }
     result["groups"] = std::any(groups);
     JFunction nextFn;
     nextFn.implementation = [state](const Utils::JList&, const std::any&, std::shared_ptr<Frame>) -> std::any {

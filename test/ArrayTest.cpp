@@ -112,4 +112,33 @@ TEST_F(ArrayTest, fractionalIndex) {
     }
 }
 
+TEST_F(ArrayTest, sortKeepsOrderOfEqualItems) {
+    const auto data = nlohmann::ordered_json::parse(
+        R"([{"k":1,"v":1},{"k":2,"v":1},{"k":3,"v":0},{"k":4,"v":1},{"k":5,"v":0}])");
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$l.v > $r.v", "[3,5,1,2,4]"},
+        {"$l.v < $r.v", "[1,2,4,3,5]"},
+        {"$l.v - $r.v", "[3,5,1,2,4]"},
+        {"$r.v - $l.v", "[1,2,4,3,5]"},
+        {"false", "[1,2,3,4,5]"},
+        // Inconsistent, but the result has all the items
+        {"true", "[5,4,3,2,1]"},
+        // A comparison with a missing value is undefined
+        {"$l.x > $r.x", "[1,2,3,4,5]"}};
+    for (const auto& [body, expected] : cases) {
+        Jsonata expression("$sort($, function($l, $r) { " + body + " }).k");
+        EXPECT_EQ(expression.evaluate(data).dump(), expected) << body;
+    }
+}
+
+TEST_F(ArrayTest, sortReportsErrorsOfTheFunction) {
+    try {
+        Jsonata("$sort([2, 1], function($l, $r) { $error('failed') })")
+            .evaluate(nullptr);
+        FAIL() << "Expected JException";
+    } catch (const JException& e) {
+        EXPECT_EQ(e.getError(), "D3137");
+    }
+}
+
 } // namespace jsonata

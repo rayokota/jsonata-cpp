@@ -3948,6 +3948,32 @@ std::optional<std::string> Functions::formatNumber(
     return result;
 }
 
+// Sorts the items with a function that says if its first argument goes after the
+// second. Otherwise they keep their order. This is not std::stable_sort, whose
+// behavior is undefined if the function is inconsistent.
+template <typename GoesAfter>
+static void mergeSort(Utils::JList& items, const GoesAfter& goesAfter) {
+    const size_t size = items.size();
+    std::vector<std::any> merged(size);
+    for (size_t width = 1; width < size; width *= 2) {
+        for (size_t start = 0; start < size; start += 2 * width) {
+            const size_t middle = std::min(start + width, size);
+            const size_t end = std::min(start + 2 * width, size);
+            size_t left = start;
+            size_t right = middle;
+            for (size_t i = start; i < end; i++) {
+                const bool takeRight =
+                    left == middle ||
+                    (right < end && goesAfter(items[left], items[right]));
+                merged[i] = std::move(items[takeRight ? right++ : left++]);
+            }
+        }
+        for (size_t i = 0; i < size; i++) {
+            items[i] = std::move(merged[i]);
+        }
+    }
+}
+
 // Context-aware sort function with lambda comparator support
 std::any Functions::sortWithContext(const Utils::JList& args,
                                     const std::any& input,
@@ -3998,39 +4024,12 @@ std::any Functions::sortWithContext(const Utils::JList& args,
             return result;
         }
 
-        // Sort with lambda comparator using stable_sort - Java reference uses
-        // stable sort
-        std::stable_sort(
-            result.begin(), result.end(),
-            [&](const std::any& a, const std::any& b) {
-                try {
-                    // Java reference lines 1955-1961: funcApply(comparator,
-                    // Arrays.asList(o1, o2)) boolean swap = (boolean)
-                    // funcApply(comparator, Arrays.asList(o1, o2)); if (swap)
-                    // return 1; else return -1;
-                    Utils::JList compareArgs = {a, b};
-                    auto compareResult = instance->apply(
-                        comparator, compareArgs, input, environment);
-
-                    // Convert result to boolean for comparison
-                    // Java reference: if swap=true, return 1 (a > b), else
-                    // return -1 (a < b) In C++ std::sort: return true if a < b
-                    // So we need to invert: if lambda returns true (swap), then
-                    // a > b, so return false
-                    auto boolResult = toBoolean(compareResult);
-                    if (boolResult.has_value()) {
-                        return !boolResult.value();  // Invert the result to
-                                                     // match Java logic
-                    }
-
-                    // Fallback to default comparison if lambda returns
-                    // undefined
-                    return defaultComparator(a, b);
-                } catch (...) {
-                    // Fallback to default comparison on error
-                    return defaultComparator(a, b);
-                }
-            });
+        mergeSort(result, [&](const std::any& a, const std::any& b) {
+            const auto swap =
+                instance->apply(comparator, {a, b}, input, environment);
+            return Utils::isNumeric(swap) ? Utils::toDouble(swap) > 0
+                                          : toBoolean(swap).value_or(false);
+        });
     } else {
         // Natural ordering for homogeneous arrays - same logic as basic sort
         // function

@@ -501,4 +501,18 @@ TEST_F(DateTimeTest, toMillisLongText) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+TEST_F(DateTimeTest, toMillisYearDigits) {
+    EXPECT_EQ(Jsonata("$toMillis('2018')").evaluate(nullptr), 1514764800000LL);
+    EXPECT_EQ(Jsonata("$toMillis('0050')").evaluate(nullptr), -60589296000000LL);
+    for (const std::string timestamp :
+         {"1", "123", "12345", "999999999", "99999999999999999999"}) {
+        try {
+            Jsonata("$toMillis('" + timestamp + "')").evaluate(nullptr);
+            ADD_FAILURE() << timestamp;
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), "D3110") << timestamp;
+        }
+    }
+}
+
 } // namespace jsonata

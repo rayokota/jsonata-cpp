@@ -227,7 +227,6 @@ class Functions {
     static std::string substr(const std::string& str, int64_t start,
                               int64_t length = -1);
     static int64_t getUnicodeLength(const std::string& str);
-    static bool isNumericString(const std::string& str);
     static std::string safeReplacement(const std::string& replacement);
     static std::string safeReplaceAll(const std::string& str,
                                       const std::shared_ptr<IRegex>& pattern,

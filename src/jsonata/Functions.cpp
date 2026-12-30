@@ -4689,28 +4689,6 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
     }
 
     if (picture.empty()) {
-        // Handle default parsing without picture (like Java does)
-        if (isNumericString(timestamp)) {
-            // Parse as year only (Java line 2218-2221)
-            try {
-                std::tm tm = {};
-                int64_t year = std::stol(timestamp);
-                tm.tm_year = year - 1900;
-                tm.tm_mon = 0;   // January
-                tm.tm_mday = 1;  // 1st
-                tm.tm_hour = 0;
-                tm.tm_min = 0;
-                tm.tm_sec = 0;
-
-                // Convert to UTC time
-                std::time_t time = timegm_utc(&tm);
-                return time * 1000L;
-            } catch (...) {
-                // Java throws ParseException which becomes D3110
-                throw JException("D3110", 0, timestamp);
-            }
-        }
-
         // A missing month or day defaults to 01: 2020-02 or 2020T10:00:00Z
         std::string completeTimestamp = timestamp;
         static const std::regex partialDateRegex(R"((\d{4})(-\d{2})?(?=T|$))");
@@ -5099,19 +5077,6 @@ Utils::JList Functions::match(const std::string& str,
 }
 
 // Helper function implementations
-
-bool Functions::isNumericString(const std::string& str) {
-    if (str.empty()) {
-        return false;
-    }
-
-    for (char c : str) {
-        if (!std::isdigit(c)) {
-            return false;
-        }
-    }
-    return true;
-}
 
 std::string Functions::substr(const std::string& str, int64_t start, int64_t length) {
     // Unicode-aware substring function matching Java's substr logic exactly

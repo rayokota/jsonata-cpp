@@ -21,3 +21,6 @@ srclient-test
 .claude
 .idea
 .vscode
+
+# Written by the build when the tests in test/gen are generated
+test/gen/generated.stamp

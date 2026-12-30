@@ -617,8 +617,7 @@ std::string DateTimeUtils::formatInteger(double value, const Format& format) {
                 for (const auto& separator : separators) {
                     int64_t pos = static_cast<int64_t>(formattedInteger.length()) -
                               separator.position;
-                    if (pos > 0 &&
-                        pos < static_cast<int64_t>(formattedInteger.length())) {
+                    if (pos > 0) {
                         formattedInteger.insert(pos, separator.character);
                     }
                 }
@@ -1442,6 +1441,13 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
             if (marker.empty()) throw JException("D3132", 0, std::string());
 
             SpecPart def("marker", marker[0]);
+            // The component can be an unknown character of several bytes
+            size_t componentLength = 1;
+            while (componentLength < marker.length() &&
+                   (static_cast<unsigned char>(marker[componentLength]) &
+                    0xC0) == 0x80) {
+                componentLength++;
+            }
             int64_t comma = static_cast<int64_t>(marker.rfind(","));
             std::string presMod;
 
@@ -1458,9 +1464,10 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 def.width = {parseWidth(min),
                              parseWidth(max.empty() ? "" : max)};
                 def.hasWidth = true;
-                presMod = marker.substr(1, comma - 1);
+                presMod =
+                    marker.substr(componentLength, comma - componentLength);
             } else {
-                presMod = marker.substr(1);
+                presMod = marker.substr(componentLength);
             }
 
             if (presMod.length() == 1) {
@@ -1489,9 +1496,7 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
             if (def.presentation1.empty()) {
                 throw JException(
                     "D3132", 0,
-                    std::string(
-                        1,
-                        def.component));  // ERR_MSG_UNKNOWN_COMPONENT_SPECIFIER
+                    marker.substr(0, componentLength));  // ERR_MSG_UNKNOWN_COMPONENT_SPECIFIER
             }
 
             if (!def.presentation1.empty() && def.presentation1[0] == 'n') {
@@ -1572,13 +1577,14 @@ int64_t DateTimeUtils::parseWidth(const std::string& wm) {
         return -1;
     }
     // A large width would produce a long string from a small expression
-    const size_t digit = wm.find_first_not_of('0');
-    if (wm.find_first_not_of(kDigits) == std::string::npos &&
-        digit != std::string::npos &&
-        (wm.length() - digit > 3 || std::stoi(wm.substr(digit)) > 100)) {
+    int64_t width = 0;
+    try {
+        width = std::stoi(wm);
+    } catch (const std::out_of_range&) {
         throw JException("D3142", 0, wm);
     }
-    return std::stoi(wm);
+    if (width > 100) throw JException("D3142", 0, wm);
+    return width;
 }
 
 std::string DateTimeUtils::formatComponent(int64_t millis,

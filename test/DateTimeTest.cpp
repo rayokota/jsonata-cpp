@@ -549,4 +549,36 @@ TEST_F(DateTimeTest, toMillisAmWithoutHour) {
               1527949800000LL);
 }
 
+TEST_F(DateTimeTest, invalidMarkers) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"[D,101]", "D3142"},  {"[D,+600]", "D3142"},
+        {"[D,600x]", "D3142"}, {"[D,99999999999]", "D3142"},
+        {"[G]", "D3132"},      {"[é]", "D3132"},
+        {"[é,2]", "D3132"},
+    };
+    for (const auto& [picture, error] : cases) {
+        try {
+            Jsonata("$fromMillis(0, '" + picture + "')").evaluate(nullptr);
+            ADD_FAILURE() << picture;
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), error) << picture;
+        }
+    }
+}
+
+TEST_F(DateTimeTest, textAfterNumber) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$fromMillis(1521801216617, '[H01h][m01m]')", "10h33m"},
+        {"$fromMillis(1521801216617, '[D01.]')", "23."},
+        {"$formatInteger(1234, '#,##0 items')", "1,234 items"},
+        {"$formatInteger(5, '01é')", "05é"},
+        {"$formatInteger(12, '٠x')", "١٢x"},
+        {"$formatInteger(123, '#,###,00')", "1,23"},
+    };
+    for (const auto& [expression, expected] : cases) {
+        EXPECT_EQ(Jsonata(expression).evaluate(nullptr), expected)
+            << expression;
+    }
+}
+
 } // namespace jsonata

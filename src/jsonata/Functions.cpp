@@ -4867,7 +4867,8 @@ std::optional<std::string> Functions::formatInteger(
 
 // The integer that the text starts with: an int64_t, a double if it is too large
 // for that, or nothing if there is no integer
-static std::any parseLeadingInteger(const std::string& text) {
+static std::any parseLeadingInteger(const std::string& value) {
+    const std::string text = utils::DateTimeUtils::normalizeSpaces(value);
     try {
         return static_cast<int64_t>(std::stoll(text));
     } catch (const std::out_of_range&) {

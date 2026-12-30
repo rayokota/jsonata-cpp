@@ -61,6 +61,10 @@ class DateTimeUtils {
     // Reads a number in words, in any case. Returns NaN if it has other words.
     static double parseWords(const std::string& value);
 
+    // Replaces the whitespace beyond ASCII that \s matches in JavaScript, such as
+    // a non-breaking space, by a space
+    static std::string normalizeSpaces(const std::string& text);
+
     // Roman numeral conversion
     static int64_t romanToDecimal(const std::string& roman);
     static std::string decimalToRoman(int64_t value);

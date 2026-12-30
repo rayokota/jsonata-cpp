@@ -880,8 +880,35 @@ std::vector<std::string> DateTimeUtils::createNumberWords() {
     return words;
 }
 
+std::string DateTimeUtils::normalizeSpaces(const std::string& text) {
+    static const std::vector<std::string> spaces = [] {
+        std::vector<uint32_t> codepoints = {0xA0,   0x1680, 0x2028, 0x2029,
+                                            0x202F, 0x205F, 0x3000, 0xFEFF};
+        for (uint32_t c = 0x2000; c <= 0x200A; c++) codepoints.push_back(c);
+        std::vector<std::string> result;
+        for (const uint32_t c : codepoints) {
+            utf8::unchecked::append(c, std::back_inserter(result.emplace_back()));
+        }
+        return result;
+    }();
+    std::string result;
+    for (size_t pos = 0; pos < text.length();) {
+        size_t length = 0;
+        if (static_cast<unsigned char>(text[pos]) >= 0x80) {
+            for (const std::string& space : spaces) {
+                if (text.compare(pos, space.length(), space) == 0) {
+                    length = space.length();
+                }
+            }
+        }
+        result += length > 0 ? ' ' : text[pos];
+        pos += std::max<size_t>(length, 1);
+    }
+    return result;
+}
+
 double DateTimeUtils::parseWords(const std::string& value) {
-    const std::string text = toAsciiLower(value);
+    const std::string text = toAsciiLower(normalizeSpaces(value));
     std::vector<std::string> words(1);
     size_t pos = 0;
     while (pos < text.length()) {
@@ -1431,11 +1458,12 @@ DateTimeUtils::PictureFormat DateTimeUtils::analyseDateTimePicture(
                 throw JException("D3135", 0);  // ERR_MSG_NO_CLOSING_BRACKET
             }
             pos = static_cast<int64_t>(closeBracket);
-            std::string marker = picture.substr(start + 1, pos - start - 1);
+            std::string marker =
+                normalizeSpaces(picture.substr(start + 1, pos - start - 1));
 
             // Remove whitespace from marker (Java line 669)
             marker.erase(
-                std::remove_if(marker.begin(), marker.end(), ::isspace),
+                std::remove_if(marker.begin(), marker.end(), isAsciiSpace),
                 marker.end());
 
             if (marker.empty()) throw JException("D3132", 0, std::string());

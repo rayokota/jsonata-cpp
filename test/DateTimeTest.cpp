@@ -581,4 +581,27 @@ TEST_F(DateTimeTest, textAfterNumber) {
     }
 }
 
+TEST_F(DateTimeTest, unicodeSpaces) {
+    for (const std::string space :
+         {" ", "\t", "\u00a0", "\u2009", "\u3000", "\ufeff"}) {
+        EXPECT_EQ(Jsonata("$fromMillis(1521801216617, '[" + space + "D01" +
+                          space + "]')")
+                      .evaluate(nullptr),
+                  "23");
+        EXPECT_EQ(Jsonata("$toMillis('2018', '[Y" + space + "]')")
+                      .evaluate(nullptr),
+                  1514764800000LL);
+        EXPECT_EQ(Jsonata("$parseInteger('" + space + "12', '0')")
+                      .evaluate(nullptr),
+                  12);
+        EXPECT_EQ(Jsonata("$parseInteger('one" + space + "hundred" + space +
+                          "and" + space + "twenty-one', 'w')")
+                      .evaluate(nullptr),
+                  121);
+    }
+    EXPECT_EQ(Jsonata("$parseInteger('1\u00a0234', '#\u00a0##0')")
+                  .evaluate(nullptr),
+              1234);
+}
+
 } // namespace jsonata

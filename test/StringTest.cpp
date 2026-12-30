@@ -725,4 +725,27 @@ TEST_F(StringTest, regexCalledAsFunctionReturnsGroups) {
     EXPECT_EQ(evalExpr("('hello' ~> /l/).match"), "l");
 }
 
+TEST_F(StringTest, numberFromString) {
+    const std::vector<std::pair<std::string, double>> valid = {
+        {"12.50", 12.5}, {"-1e2", -100}, {"007", 7},   {"1E+3", 1000},
+        {"0x1f", 31},    {"0X1F", 31},   {"0o17", 15}, {"0O17", 15},
+        {"0b11", 3},     {"0B11", 3},    {"1e-400", 0},
+        {"0xFFFFFFFFFFFFFFFFFF", 4722366482869645213696.0}};
+    for (const auto& [text, expected] : valid) {
+        EXPECT_EQ(Jsonata("$number($)").evaluate(nlohmann::ordered_json(text)).get<double>(), expected)
+            << text;
+    }
+    for (const std::string text :
+         {"", "abc", " 1", "1 ", "1.", ".5", "+5", "1_000", "nan", "inf",
+          "Infinity", "1e999", "1e", "-", "0x", "0xg", "0o8", "0b2", "0b1_1",
+          "-0x1", "0x-1", "0x1p3", "5\n"}) {
+        try {
+            Jsonata("$number($)").evaluate(nlohmann::ordered_json(text));
+            ADD_FAILURE() << "Expected JException for " << text;
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "D3030") << text;
+        }
+    }
+}
+
 } // namespace jsonata

@@ -2858,6 +2858,52 @@ std::optional<std::string> Functions::replace(const std::string& str,
     }
 }
 
+// The value of a decimal number, as in JSON but with any leading zeros, or of a
+// hexadecimal, octal or binary number: 0x1F, 0o17 or 0b11
+static std::optional<double> parseNumber(const std::string& text) {
+    const auto digitsEnd = [&](size_t start) {
+        return std::min(text.find_first_not_of("0123456789", start),
+                        text.size());
+    };
+    double value = 0;
+    const char prefix = text.size() > 2 && text[0] == '0' ? text[1] : '\0';
+    const int radix = prefix == 'x' || prefix == 'X'   ? 16
+                      : prefix == 'o' || prefix == 'O' ? 8
+                      : prefix == 'b' || prefix == 'B' ? 2
+                                                       : 10;
+    if (radix != 10) {
+        const std::string digits = "0123456789abcdef";
+        for (size_t i = 2; i < text.size(); i++) {
+            const char c = text[i];
+            const char lower = c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
+            const size_t digit = digits.find(lower);
+            if (digit >= static_cast<size_t>(radix)) return std::nullopt;
+            value = value * radix + static_cast<double>(digit);
+        }
+    } else {
+        size_t start = !text.empty() && text[0] == '-' ? 1 : 0;
+        size_t end = digitsEnd(start);
+        if (end == start) return std::nullopt;
+        if (end < text.size() && text[end] == '.') {
+            start = end + 1;
+            end = digitsEnd(start);
+            if (end == start) return std::nullopt;
+        }
+        if (end < text.size() && (text[end] == 'e' || text[end] == 'E')) {
+            start = end + 1;
+            if (start < text.size() &&
+                (text[start] == '-' || text[start] == '+')) {
+                start++;
+            }
+            end = digitsEnd(start);
+            if (end == start) return std::nullopt;
+        }
+        if (end != text.size()) return std::nullopt;
+        value = classicStrtod(text.c_str(), nullptr);
+    }
+    return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+}
+
 std::optional<double> Functions::number(const std::any& arg) {
     // Java reference line 1307-1309: undefined inputs always return undefined
     if (!arg.has_value()) {
@@ -2903,50 +2949,11 @@ std::optional<double> Functions::number(const std::any& arg) {
         else if (arg.type() == typeid(std::string)) {
             const auto& str = std::any_cast<std::string>(arg);
 
-            // Handle special prefixes like Java implementation
-            if (str.length() >= 2) {
-                if (str.substr(0, 2) == "0x" || str.substr(0, 2) == "0X") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 16));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-                if (str.substr(0, 2) == "0B" || str.substr(0, 2) == "0b") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 2));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-                if (str.substr(0, 2) == "0O" || str.substr(0, 2) == "0o") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 8));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-            }
-
-            try {
-                size_t processed = 0;
-                double result = classicStod(str, &processed);
-
-                // Check if the entire string was consumed (like Java
-                // Double.valueOf does)
-                if (processed != str.length()) {
-                    throw JException("D3030", 0, str);
-                }
-
-                return result;
-            } catch (const JException&) {
-                throw;  // Re-throw our D3030 error
-            } catch (const std::exception&) {
+            const auto value = parseNumber(str);
+            if (!value) {
                 throw JException("D3030", 0, str);
             }
+            return value;
         }
         return std::nullopt;
     } catch (const std::bad_any_cast&) {

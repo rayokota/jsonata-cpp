@@ -437,6 +437,35 @@ std::vector<uint32_t> utf8ToCodepoints(const std::string& utf8str) {
     return codepoints;
 }
 
+std::optional<std::string> DateTimeUtils::toAsciiDigits(
+    const std::string& value, const std::string& picture) {
+    const Format format = analyseIntegerPicture(picture);
+    if (format.primary != Formats::DECIMAL) return std::nullopt;
+
+    std::vector<uint32_t> codepoints = utf8ToCodepoints(value);
+    if (format.ordinal) {
+        // Strip off the suffix, such as "th"
+        codepoints.resize(codepoints.size() - std::min<size_t>(
+                                                  codepoints.size(), 2));
+    }
+    std::string result;
+    for (const uint32_t codepoint : codepoints) {
+        if (codepoint >= format.zeroCode && codepoint <= format.zeroCode + 9) {
+            result += static_cast<char>('0' + (codepoint - format.zeroCode));
+            continue;
+        }
+        std::string character;
+        utf8::unchecked::append(codepoint, std::back_inserter(character));
+        const bool isSeparator = std::any_of(
+            format.groupingSeparators.begin(), format.groupingSeparators.end(),
+            [&](const GroupingSeparator& separator) {
+                return separator.character == character;
+            });
+        if (!isSeparator) result += character;
+    }
+    return result;
+}
+
 // Enhanced formatInteger with picture analysis
 DateTimeUtils::Format DateTimeUtils::analyseIntegerPicture(
     const std::string& picture) {
@@ -802,7 +831,7 @@ double digitsToNumber(const std::string& digits) {
 // zero-based.
 double dateToMillis(double year, double month, double day, double hour,
                     double minute, double second, double millis) {
-    if (!(std::abs(year) < 1e6 && std::abs(month) < 1e6)) return kNotANumber;
+    if (!(std::abs(year) < 1e6 && std::abs(month) < 1e7)) return kNotANumber;
     std::tm firstOfMonth = {};
     firstOfMonth.tm_year = static_cast<int>(year) - 1900;
     firstOfMonth.tm_mon = static_cast<int>(month);
@@ -1296,7 +1325,7 @@ int64_t DateTimeUtils::parseDateTime(const std::string& timestamp,
     double day = 0;
     if (dateB) {
         const double dayOfYear = *components['d'];
-        if (!(year < 1e6 && dayOfYear < 1e6)) {
+        if (!(std::abs(year) < 1e6 && std::abs(dayOfYear) < 1e6)) {
             throw std::runtime_error("Invalid date");
         }
         std::tm date = {};

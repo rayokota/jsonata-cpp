@@ -4943,29 +4943,11 @@ std::optional<int64_t> Functions::parseInteger(const std::string& value,
         return utils::DateTimeUtils::wordsToLong(lowerValue);
     }
 
-    // Handle grouping separator replacement (colon to comma)
-    std::string processedValue = value;
-    std::string processedPictureForFormat = processedPicture;
-    if (processedPicture.find(':') != std::string::npos) {
-        std::replace(processedValue.begin(), processedValue.end(), ':', ',');
-        std::replace(processedPictureForFormat.begin(),
-                     processedPictureForFormat.end(), ':', ',');
-    }
-
-    // Handle decimal format patterns (simplified implementation)
-    // For basic patterns like "0", "000", "#,##0", etc.
+    // Handle decimal patterns like "0", "000", "#,##0", etc.
+    const std::optional<std::string> digits =
+        utils::DateTimeUtils::toAsciiDigits(value, picture);
     try {
-        // Remove grouping separators from the value
-        std::string cleanValue = processedValue;
-        cleanValue.erase(std::remove(cleanValue.begin(), cleanValue.end(), ','),
-                         cleanValue.end());
-
-        if (cleanValue.empty()) {
-            // Java implementation returns null for parsing errors
-            return std::nullopt;
-        }
-
-        return std::stol(cleanValue);
+        return std::stol(digits ? *digits : value);
     } catch (...) {
         // Java implementation returns null for parsing errors (line 2342)
         return std::nullopt;

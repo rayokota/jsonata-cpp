@@ -71,6 +71,12 @@ class DateTimeUtils {
     // Integer formatting
     static std::string formatInteger(double value, const std::string& picture);
 
+    // The value without the grouping separators and any ordinal suffix of a
+    // decimal picture, and with its digits in ASCII. Returns nothing if the
+    // picture is not decimal.
+    static std::optional<std::string> toAsciiDigits(const std::string& value,
+                                                    const std::string& picture);
+
     // Date/time formatting and parsing
     static std::string formatDateTime(int64_t millis,
                                       const std::string& picture = "",

@@ -409,6 +409,32 @@ TEST_F(DateTimeTest, testFromMillisWidthsAndBrackets) {
     }
 }
 
+TEST_F(DateTimeTest, testToMillisOffsetSeparators) {
+    const std::vector<std::tuple<std::string, std::string, long long>> cases = {
+        {"+05.30", "[Z00.00]", 1521743400000LL},
+        {"-05*30", "[Z00*00]", 1521783000000LL},
+        {"+05(30", "[Z00(00]", 1521743400000LL},
+        {"+05+30", "[Z00+00]", 1521743400000LL},
+        {"-05-30", "[Z00-00]", 1521783000000LL},
+        {"+05|30", "[Z00|00]", 1521743400000LL},
+        {"+05H30", "[Z00h00]", 1521743400000LL},
+        {"GMT-05.30", "[z00.00]", 1521783000000LL}};
+    for (const auto& [offset, marker, expected] : cases) {
+        Jsonata expr("$toMillis('2018-03-23 " + offset +
+                     "', '[Y0001]-[M01]-[D01] " + marker + "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<long long>(), expected) << marker;
+    }
+}
+
+TEST_F(DateTimeTest, testToMillisOutOfRange) {
+    for (const std::string args :
+         {"'2018 AAAAAAAAAA', '[Y] [da]'", "'AAAAAAAAAA 5', '[Ya] [d]'",
+          "'2018 zzzzzzzzzz', '[Y] [Ma]'", "'2018 zzzzzzzzzz', '[Y] [da]'"}) {
+        Jsonata expr("$toMillis(" + args + ")");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << args;
+    }
+}
+
 TEST_F(DateTimeTest, testModuloKeepsFraction) {
     Jsonata expr("2.5 % 2");
     EXPECT_DOUBLE_EQ(expr.evaluate(nullptr).get<double>(), 0.5);

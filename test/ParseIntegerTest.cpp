@@ -4,6 +4,8 @@
 #include <jsonata/JException.h>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <vector>
 
 namespace jsonata {
 
@@ -35,6 +37,30 @@ TEST_F(ParseIntegerTest, DISABLED_parseIntegerError) {
         auto res = expr.evaluate(nullptr);
         EXPECT_TRUE(res.is_null());
     }, std::exception);
+}
+
+TEST_F(ParseIntegerTest, parseIntegerGroupingSeparators) {
+    const std::vector<std::tuple<std::string, std::string, long long>> cases = {
+        {"1.234", "#.##0", 1234},
+        {"1,234", "#,##0", 1234},
+        {"1 234", "# ##0", 1234},
+        {"1:234", "#:##0", 1234},
+        {"1*234", "#*##0", 1234},
+        {"1,234,567", "#,##0", 1234567},
+        {"1.234.567", "#.##0", 1234567},
+        {"-1.234", "#.##0", -1234},
+        {"12.34.5", "0.00.0", 12345},
+        {"1.234th", "#.##0;o", 1234},
+        {"12th", "0;o", 12},
+        {"1😀234", "#😀##0", 1234},
+        {"١٬٢٣٤", "#٬##٠", 1234},
+        {"42", "٠", 42}};
+    for (const auto& [value, picture, expected] : cases) {
+        Jsonata expr("$parseInteger('" + value + "', '" + picture + "')");
+        const auto result = expr.evaluate(nullptr);
+        ASSERT_TRUE(result.is_number()) << picture;
+        EXPECT_EQ(result.get<long long>(), expected) << picture;
+    }
 }
 
 } // namespace jsonata

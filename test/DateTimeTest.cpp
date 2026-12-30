@@ -4,6 +4,8 @@
 #include <jsonata/JException.h>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <vector>
 
 namespace jsonata {
 
@@ -312,6 +314,98 @@ TEST_F(DateTimeTest, testFromMillisFractionalSeconds) {
         Jsonata expr("$fromMillis(" + c[0] + ", \"" + c[1] + "\")");
         EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), c[2])
             << c[0] << " " << c[1];
+    }
+}
+
+TEST_F(DateTimeTest, testToMillisWithAnyPicture) {
+    const std::vector<std::tuple<std::string, std::string, long long>> cases = {
+        {"2018-03-23", "[Y0001]-[M01]-[D01]", 1521763200000LL},
+        {"23/03/2018", "[D01]/[M01]/[Y0001]", 1521763200000LL},
+        {"03/23/2018 10:33 pm", "[M01]/[D01]/[Y0001] [h01]:[m01] [Pn]", 1521844380000LL},
+        {"2018-03-23 10:33:36.617", "[Y0001]-[M01]-[D01] [H01]:[m01]:[s01].[f001]", 1521801216617LL},
+        {"23 Mar 2018", "[D] [MNn,*-3] [Y]", 1521763200000LL},
+        {"Fri, 23 MARCH 2018", "[FNn,3-3], [D] [MN] [Y]", 1521763200000LL},
+        {"20180323103336617", "[Y0001][M01][D01][H01][m01][s01][f001]", 1521801216617LL},
+        {"the twenty-third of march, two thousand and eighteen", "the [Dwo] of [MNn], [Yw]", 1521763200000LL},
+        {"23rd iii MMXVIII", "[D1o] [Mi] [YI]", 1521763200000LL},
+        {"(2018.03.23) [x]", "([Y0001].[M01].[D01]) [[x]]", 1521763200000LL},
+        {"2018-03-23 GMT-5:30", "[Y0001]-[M01]-[D01] [z0]", 1521783000000LL},
+        {"2018-02-30", "[Y0001]-[M01]-[D01]", 1519948800000LL},
+        {"123-3-23", "[Y]-[M]-[D]", -58278700800000LL},
+        {"20180821234567", "[Y0001][d001][H01][m01][s01][f01]", 1521808496700LL},
+        {"2018082103336", "[Y0001][d001][H01][m01][s01]", 1521801216000LL},
+        {"20180323+0530103336", "[Y0001][M01][D01][Z0001][H01][m01][s01]", 1521781416000LL},
+        {"20180323-05:301033", "[Y0001][M01][D01][Z][H01][m01]", 1521820980000LL},
+        {"20180323-051033", "[Y0001][M01][D01][Z01][H01][m01]", 1521819180000LL},
+        {"20180323103361736", "[Y0001][M01][D01][H01][m01][f001][s01]", 1521801216617LL},
+        {"2018 003 023", "[Y0001] [M001] [D001]", 1521763200000LL},
+        {"23 May 2018", "[D] [MNn,3-4] [Y]", 1527033600000LL},
+        {"23 September 2018", "[D] [MNn,*-9] [Y]", 1537660800000LL},
+        {"Friday 23 March 2018", "[FNn,3-9] [D] [MNn] [Y]", 1521763200000LL}};
+    for (const auto& [stamp, picture, expected] : cases) {
+        Jsonata expr("$toMillis('" + stamp + "', '" + picture + "')");
+        const auto result = expr.evaluate(nullptr);
+        ASSERT_TRUE(result.is_number()) << picture;
+        EXPECT_EQ(result.get<long long>(), expected) << picture;
+    }
+}
+
+TEST_F(DateTimeTest, testToMillisPictureDoesNotMatch) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"2018/03/23", "[Y0001]-[M01]-[D01]"},
+        {"2018-03-23x", "[Y0001]-[M01]-[D01]"},
+        {"x2018-03-23", "[Y0001]-[M01]-[D01]"},
+        {"2018-03", "[Y0001]-[M01]-[D01]"},
+        {"23 2018", "[D] [MNn] [Y]"},
+        {"2018-03-23", "no components"},
+        {"", "[Y0001]"},
+        {"99999999999999999999", "[Y]"},
+        {std::string(100000, '1'), "[Y][M][D][H][m][s]x"}};
+    for (const auto& c : cases) {
+        Jsonata expr("$toMillis('" + c.first + "', '" + c.second + "')");
+        EXPECT_TRUE(expr.evaluate(nullptr).is_null()) << c.second;
+    }
+}
+
+TEST_F(DateTimeTest, testInvalidPictures) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$fromMillis(0, '[Yn]')", "D3133"},
+        {"$fromMillis(0, '[fN]')", "D3133"},
+        {"$fromMillis(0, '[]')", "D3132"},
+        {"$toMillis('2018', '[Yn]')", "D3133"},
+        {"$toMillis('2018', '[Y')", "D3135"},
+        {"$toMillis('2018', '[Y*]')", "D3130"},
+        {"$toMillis('2018 23', '[Y] [D]')", "D3136"}};
+    for (const auto& c : cases) {
+        try {
+            Jsonata(c.first).evaluate(nullptr);
+            ADD_FAILURE() << c.first;
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c.second) << c.first;
+        }
+    }
+}
+
+TEST_F(DateTimeTest, testToMillis12HourTimeOnly) {
+    // no date and no am/pm: today, in the morning
+    Jsonata expr("$toMillis('7', '[h]')");
+    EXPECT_EQ(expr.evaluate(nullptr).get<long long>() % 86400000, 7 * 3600000);
+}
+
+TEST_F(DateTimeTest, testFromMillisWidthsAndBrackets) {
+    const std::vector<std::tuple<long long, std::string, std::string>> cases = {
+        {1521801216617LL, "[D] [MNn,*-3] [Y]", "23 Mar 2018"},
+        {1521801216617LL, "[MNn,3] [FNn,3]", "March Friday"},
+        {1521801216617LL, "[FN,*-3]", "FRI"},
+        {1521801216617LL, "[[Y]]", "[Y]"},
+        {1521801216617LL, "[[[H01]:[m01]]] end]]", "[10:33] end]"},
+        {951782400000LL, "[X1,2-3] [d01,1-1]", "2000 60"},
+        {253402300799999LL, "[Y0001] [s01].[f001]", "9999 59.999"}};
+    for (const auto& [millis, picture, expected] : cases) {
+        Jsonata expr("$fromMillis(" + std::to_string(millis) + ", '" + picture +
+                     "')");
+        EXPECT_EQ(expr.evaluate(nullptr).get<std::string>(), expected)
+            << picture;
     }
 }
 

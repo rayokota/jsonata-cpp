@@ -43,10 +43,11 @@
 
 #include <chrono>
 #include <cstdint>
-#include <memory>
-#include <unordered_map>
-#include <regex>
+#include <functional>
+#include <optional>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace jsonata {
@@ -81,10 +82,6 @@ class DateTimeUtils {
     // total minutes. The sign applies to the whole offset.
     static int64_t parseOffsetMinutes(const std::string& offset);
 
-    // Month name helpers
-    static int64_t monthNameToNumber(const std::string& monthName);
-    static int64_t abbreviatedMonthNameToNumber(const std::string& monthName);
-
   private:
     // Enums
     enum class Formats { DECIMAL, LETTERS, ROMAN, WORDS, SEQUENCE };
@@ -108,6 +105,7 @@ class DateTimeUtils {
         int64_t zeroCode = 0;
         int64_t mandatoryDigits = 0;
         int64_t optionalDigits = 0;
+        int64_t parseWidth = 0;  // number of digits to parse, or 0 for any
         bool regular = false;
         std::vector<GroupingSeparator> groupingSeparators;
         std::string token;
@@ -133,6 +131,7 @@ class DateTimeUtils {
         bool ordinal = false;
         TCase names;
         bool hasNameFormatting = false;  // Java equivalent of names != null
+        bool hasIntegerFormat = false;   // Java: integerFormat != null
         Format integerFormat;
         int64_t n;
 
@@ -162,78 +161,27 @@ class DateTimeUtils {
         void addLiteral(const std::string& picture, int64_t start, int64_t end);
     };
 
+    // Matches one part of a picture in a timestamp
     struct MatcherPart {
-        std::string regex;
-        char component;
-
-        MatcherPart(const std::string& r) : regex(r), component(0) {}
-        virtual ~MatcherPart() = default;
-        virtual int64_t parse(const std::string& value) = 0;
-    };
-
-    // Concrete MatcherPart implementations (converted from Java anonymous
-    // classes)
-
-    struct LiteralMatcherPart : public MatcherPart {
-        LiteralMatcherPart(const std::string& regex) : MatcherPart(regex) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct TimezoneMatcherPart : public MatcherPart {
-        bool isGMT;
-        bool hasSeparator;
-        std::string separatorChar;
-
-        TimezoneMatcherPart(const std::string& regex, bool gmt, bool sep,
-                            const std::string& sepChar = "")
-            : MatcherPart(regex),
-              isGMT(gmt),
-              hasSeparator(sep),
-              separatorChar(sepChar) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct NameLookupMatcherPart : public MatcherPart {
-        std::unordered_map<std::string, int64_t> lookup;
-
-        NameLookupMatcherPart(
-            const std::string& regex,
-            const std::unordered_map<std::string, int64_t>& lookupMap)
-            : MatcherPart(regex), lookup(lookupMap) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct LettersMatcherPart : public MatcherPart {
-        bool isUpper;
-
-        LettersMatcherPart(const std::string& regex, bool upper)
-            : MatcherPart(regex), isUpper(upper) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct RomanMatcherPart : public MatcherPart {
-        bool isUpper;
-
-        RomanMatcherPart(const std::string& regex, bool upper)
-            : MatcherPart(regex), isUpper(upper) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct WordsMatcherPart : public MatcherPart {
-        WordsMatcherPart(const std::string& regex) : MatcherPart(regex) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct DecimalMatcherPart : public MatcherPart {
-        Format formatSpec;
-
-        DecimalMatcherPart(const std::string& regex, const Format& format)
-            : MatcherPart(regex), formatSpec(format) {}
-        int64_t parse(const std::string& value) override;
-    };
-
-    struct PictureMatcher {
-        std::vector<std::unique_ptr<MatcherPart>> parts;
+        enum class Kind {
+            LITERAL,   // the given text
+            CHARS,     // a run of characters, such as digits or letters
+            WORDS,     // a number in words
+            TIMEZONE,  // a UTC offset
+        };
+        Kind kind = Kind::CHARS;
+        char component = 0;
+        std::string literal;     // in upper case
+        std::string chars;       // the characters of the run, in upper case
+        int64_t width = 0;       // the exact length of the run, or 0 for any
+        bool ordinal = false;    // the run is followed by th, st, nd or rd
+        std::string prefix;      // "GMT", or empty
+        std::string separator;   // between the hours and minutes, or empty
+        bool minutes = false;    // the run can be followed by a colon and minutes
+        bool utcMarker = false;  // "Z" also matches
+        // The value of the matched text, or nothing for an unknown name. Not
+        // set for a literal.
+        std::function<std::optional<double>(const std::string&)> parse;
     };
 
     // Static data arrays
@@ -269,12 +217,18 @@ class DateTimeUtils {
                                                const SpecPart& markerSpec);
     static std::string getDateTimeFragment(
         const std::chrono::system_clock::time_point& date, char component);
-    static PictureMatcher generateRegex(const PictureFormat& formatSpec);
-    static std::unique_ptr<MatcherPart> generateRegex(char component,
-                                                      const Format& formatSpec);
+    static std::pair<int64_t, int64_t> fractionalSecondsDigits(
+        const SpecPart& markerSpec);
+    static MatcherPart createMatcherPart(const SpecPart& part);
+    static std::optional<std::vector<std::string>> matchParts(
+        const std::vector<MatcherPart>& parts, const std::string& timestamp);
+    static double parseWords(const std::string& value);
+    static double parseOffset(const std::string& value,
+                              const MatcherPart& part);
     static bool isType(int64_t type, int64_t mask);
 
     // Static initialization helpers
+    static std::vector<std::string> createNumberWords();
     static std::unordered_map<std::string, int64_t> createWordValues();
     static std::unordered_map<std::string, int64_t> createWordValuesLong();
     static std::unordered_map<std::string, int64_t> createRomanValues();

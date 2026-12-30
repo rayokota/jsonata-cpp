@@ -4681,7 +4681,7 @@ std::optional<std::string> Functions::decodeUrl(const std::string& str) {
 std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
                                                 const std::string& picture) {
     // Match Java implementation exactly from Functions.java line 2211
-    if (timestamp.empty()) {
+    if (timestamp.empty() && picture.empty()) {
         return std::nullopt;
     }
 
@@ -4848,21 +4848,9 @@ std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
             int64_t result =
                 utils::DateTimeUtils::parseDateTime(timestamp, picture);
             return result;
-        } catch (const JException& e) {
-            // Check the error code to distinguish format validation errors from
-            // parsing failures
-            std::string errorCode = e.getError();
-
-            // Format validation errors should bubble up (D3132, D3133, D3136,
-            // etc.)
-            if (errorCode == "D3132" || errorCode == "D3133" ||
-                errorCode == "D3136" || errorCode == "D3110") {
-                throw;
-            }
-
-            // General parsing failures should return null (matching Java line
-            // 967-968)
-            return std::nullopt;
+        } catch (const JException&) {
+            // An invalid picture is an error, whatever the timestamp is
+            throw;
         } catch (...) {
             // Non-JException parsing failures should return null
             return std::nullopt;

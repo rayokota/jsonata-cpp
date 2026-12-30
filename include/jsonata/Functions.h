@@ -242,6 +242,7 @@ class Functions {
     static nlohmann::ordered_map<std::string, std::any> toJsonataMatch(
         const RegexMatch& match);
     static std::string encodeURI(const std::string& uri);
+    static std::string repeatPadding(const std::string& padStr, int64_t size);
     static std::string leftPad(const std::string& str, int64_t size,
                                const std::string& padStr = " ");
     static std::string rightPad(const std::string& str, int64_t size,

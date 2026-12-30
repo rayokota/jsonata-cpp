@@ -5438,68 +5438,31 @@ std::string Functions::encodeURI(const std::string& uri) {
     return encoded.str();
 }
 
-std::string Functions::leftPad(const std::string& str, int64_t size,
-                               const std::string& padStr) {
-    if (str.empty() && size <= 0) {
-        return str;
-    }
-
-    std::string padString = padStr.empty() ? " " : padStr;
-
-    // Use Unicode codepoint count like Java implementation
-    int64_t strLen = getUnicodeLength(str);
-    int64_t padLen = getUnicodeLength(padString);
-
-    if (padLen == 0) {
-        padString = " ";
-        padLen = 1;
-    }
-
-    int64_t pads = size - strLen;
-    if (pads <= 0) {
-        return str;
-    }
-
-    // Build padding string using exact Java logic
-    std::string padding = "";
-    for (int64_t i = 0; i < pads + 1; i++) {
+// Repeats the padding to a length of size codepoints
+std::string Functions::repeatPadding(const std::string& padStr, int64_t size) {
+    const std::string padString = padStr.empty() ? " " : padStr;
+    const int64_t padLen = getUnicodeLength(padString);
+    const int64_t copies = (size - 1) / padLen + 1;
+    std::string padding;
+    padding.reserve(padString.size() * static_cast<size_t>(copies));
+    for (int64_t i = 0; i < copies; i++) {
         padding += padString;
     }
+    return substr(padding, 0, size);
+}
 
-    // Use substr to get exact number of padding codepoints needed
-    return substr(padding, 0, pads) + str;
+std::string Functions::leftPad(const std::string& str, int64_t size,
+                               const std::string& padStr) {
+    // Use Unicode codepoint count like Java implementation
+    const int64_t pads = size - getUnicodeLength(str);
+    return pads <= 0 ? str : repeatPadding(padStr, pads) + str;
 }
 
 std::string Functions::rightPad(const std::string& str, int64_t size,
                                 const std::string& padStr) {
-    if (str.empty() && size <= 0) {
-        return str;
-    }
-
-    std::string padString = padStr.empty() ? " " : padStr;
-
     // Use Unicode codepoint count like Java implementation
-    int64_t strLen = getUnicodeLength(str);
-    int64_t padLen = getUnicodeLength(padString);
-
-    if (padLen == 0) {
-        padString = " ";
-        padLen = 1;
-    }
-
-    int64_t pads = size - strLen;
-    if (pads <= 0) {
-        return str;
-    }
-
-    // Build padding string using exact Java logic
-    std::string padding = "";
-    for (int64_t i = 0; i < pads + 1; i++) {
-        padding += padString;
-    }
-
-    // Use substr to get exact number of padding codepoints needed
-    return str + substr(padding, 0, pads);
+    const int64_t pads = size - getUnicodeLength(str);
+    return pads <= 0 ? str : str + repeatPadding(padStr, pads);
 }
 
 // formatNumber options processing helper functions

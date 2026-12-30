@@ -673,6 +673,12 @@ TEST_F(StringTest, replaceWithAnchor) {
     EXPECT_EQ(evalExpr("$replace('aab', /^a|b/, 'x')"), "xax");
     EXPECT_EQ(evalExpr("$replace('aab', /[^b]/, 'x')"), "xxb");
     EXPECT_EQ(evalExpr("$replace('aab', /\\ba/, 'x')"), "xab");
+    // ^ doesn't match again, and \b still sees the character before
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\ba/, 'x')"), "xab");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\Ba/, 'x')"), "xxb");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\ba/, 'x', 5)"), "xab");
+    EXPECT_EQ(evalExpr("$replace('a^a', /^a|\\^/, 'x')"), "xxa");
+    EXPECT_EQ(evalExpr("$replace('aab', /(^a)|(b)/, '[$1$2]')"), "[a]a[b]");
 }
 
 TEST_F(StringTest, replaceWithLimit) {
@@ -730,7 +736,14 @@ TEST_F(StringTest, numberFromString) {
         {"12.50", 12.5}, {"-1e2", -100}, {"007", 7},   {"1E+3", 1000},
         {"0x1f", 31},    {"0X1F", 31},   {"0o17", 15}, {"0O17", 15},
         {"0b11", 3},     {"0B11", 3},    {"1e-400", 0},
-        {"0xFFFFFFFFFFFFFFFFFF", 4722366482869645213696.0}};
+        {"0xFFFFFFFFFFFFFFFFFF", 4722366482869645213696.0},
+        // rounded once
+        {"0x200000000000011", 144115188075855904.0},
+        {"0b1000000000000000000000000000000000000000000000000000010001",
+         144115188075855904.0},
+        {"0x20000000000001", 9007199254740992.0},
+        {"0x20000000000003", 9007199254740996.0},
+        {"0x100000000000008000000001", 4951760157141522199108124672.0}};
     for (const auto& [text, expected] : valid) {
         EXPECT_EQ(Jsonata("$number($)").evaluate(nlohmann::ordered_json(text)).get<double>(), expected)
             << text;

@@ -51,6 +51,36 @@ TEST_F(NullSafetyTest, testNullSafety) {
     EXPECT_TRUE(r.is_null());
 }
 
+TEST_F(NullSafetyTest, testNullItemsOfInput) {
+    const auto input = nlohmann::ordered_json::parse(
+        R"({"a":[null,1],"n":[null],"o":{"k":null}})");
+    const std::vector<std::vector<std::string>> errors = {
+        {"$map(a, $floor)", "T0410"},
+        {"$map(a, $sum)", "T0412"},
+        {"$filter(a, $floor)", "T0410"},
+        {"$single(n, $length)", "T0410"},
+        {"$each(o, $uppercase)", "T0410"},
+        {"$sift(o, $uppercase)", "T0410"}};
+    for (const auto& c : errors) {
+        try {
+            Jsonata(c[0]).evaluate(input);
+            ADD_FAILURE() << c[0];
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c[1]) << c[0];
+        }
+    }
+    const std::vector<std::vector<std::string>> results = {
+        {"$map(a, function($v) { $v })", "[null,1]"},
+        {"$map(a, $type)", R"(["null","number"])"},
+        {"$map(a, function($v) { $exists($v) })", "[true,true]"},
+        {"$each(o, $type)", R"("null")"},
+        {"$reduce(a, function($x, $y) { $type($x) & $type($y) })", R"("nullnumber")"},
+        {"$filter([a, a], function($v) { $v = null })", "[null,null]"}};
+    for (const auto& c : results) {
+        EXPECT_EQ(Jsonata(c[0]).evaluate(input).dump(), c[1]) << c[0];
+    }
+}
+
 TEST_F(NullSafetyTest, testFilterNull) {
     auto arrayData = makeArray({1, nullptr});
     Jsonata expr("$filter($, function($v, $i, $a){$v})");

@@ -1920,11 +1920,18 @@ int64_t Functions::getFunctionArity(const std::any& func) {
     }
 }
 
+// An empty item of an array or object is a JSON null of the input. As an
+// argument it has to be the null value, since an empty one is missing.
+static std::any itemArg(const std::any& item) {
+    return item.has_value() ? item : Utils::NULL_VALUE;
+}
+
 Utils::JList Functions::hofFuncArgs(const std::any& func, const std::any& arg1,
                                     const std::any& arg2,
                                     const std::any& arg3) {
     Utils::JList func_args;
-    func_args.push_back(arg1);  // The first arg (the value) is required
+    // The first arg (the value) is required
+    func_args.push_back(itemArg(arg1));
 
     // The other two are optional - only supply them if the function can take
     // them
@@ -2135,7 +2142,7 @@ std::any Functions::foldLeft(const Utils::JList& args) {
         size_t index;
 
         if (!initArg.has_value() && !sequence.empty()) {
-            result = sequence[0];
+            result = itemArg(sequence[0]);
             index = 1;
         } else {
             result = initArg;
@@ -2145,7 +2152,7 @@ std::any Functions::foldLeft(const Utils::JList& args) {
         while (index < sequence.size()) {
             Utils::JList funcArgs;
             funcArgs.push_back(result);
-            funcArgs.push_back(sequence[index]);
+            funcArgs.push_back(itemArg(sequence[index]));
             if (arity >= 3) {
                 funcArgs.push_back(static_cast<int64_t>(index));
             }
@@ -2890,13 +2897,27 @@ static std::optional<double> parseNumber(const std::string& text) {
                                                        : 10;
     if (radix != 10) {
         const std::string digits = "0123456789abcdef";
+        const int digitBits = radix == 16 ? 4 : radix == 8 ? 3 : 1;
+        // The first 63 bits, to round only once. The last of them is also set
+        // if any of the `dropped` bits after them is.
+        uint64_t bits = 0;
+        int dropped = 0;
         for (size_t i = 2; i < text.size(); i++) {
             const char c = text[i];
             const char lower = c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
             const size_t digit = digits.find(lower);
             if (digit >= static_cast<size_t>(radix)) return std::nullopt;
-            value = value * radix + static_cast<double>(digit);
+            for (int shift = digitBits - 1; shift >= 0; shift--) {
+                const uint64_t bit = (digit >> shift) & 1;
+                if (bits >> 62) {
+                    bits |= bit;
+                    dropped++;
+                } else {
+                    bits = bits << 1 | bit;
+                }
+            }
         }
+        value = std::ldexp(static_cast<double>(bits), dropped);
     } else {
         size_t start = !text.empty() && text[0] == '-' ? 1 : 0;
         size_t end = digitsEnd(start);
@@ -4050,7 +4071,8 @@ std::any Functions::sortWithContext(const Utils::JList& args,
 
         mergeSort(result, [&](const std::any& a, const std::any& b) {
             const auto swap =
-                instance->apply(comparator, {a, b}, input, environment);
+                instance->apply(comparator, {itemArg(a), itemArg(b)}, input,
+                                environment);
             return Utils::isNumeric(swap) ? Utils::toDouble(swap) > 0
                                           : toBoolean(swap).value_or(false);
         });

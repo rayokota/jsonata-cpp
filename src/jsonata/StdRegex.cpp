@@ -34,28 +34,38 @@ std::regex_constants::syntax_option_type toSyntaxOptions(RegexFlags flags) {
     return options;
 }
 
-bool hasStartAnchor(const std::string& pattern) {
+// The pattern with each ^ (other than in [^...]) replaced by one that never
+// matches
+std::string withoutStartAnchors(const std::string& pattern) {
+    std::string result;
     bool inClass = false;
     for (size_t i = 0; i < pattern.size(); i++) {
         const char c = pattern[i];
-        if (c == '\\') {
-            i++;  // skip the escaped character
+        if (c == '^' && !inClass) {
+            result += "(?:(?=a)(?!a))";
+            continue;
+        }
+        result += c;
+        if (c == '\\' && i + 1 < pattern.size()) {
+            result += pattern[++i];  // the escaped character
         } else if (inClass) {
             inClass = c != ']';
-        } else if (c == '[') {
-            inClass = true;
-        } else if (c == '^') {
-            return true;
+        } else {
+            inClass = c == '[';
         }
     }
-    return false;
+    return result;
 }
 
 }  // namespace
 
 StdRegex::StdRegex(const std::string& pattern, RegexFlags flags)
-    : regex_(classicRegex(pattern, toSyntaxOptions(flags))),
-      hasAnchor_(hasStartAnchor(pattern)) {}
+    : regex_(classicRegex(pattern, toSyntaxOptions(flags))) {
+    const std::string resumePattern = withoutStartAnchors(pattern);
+    if (resumePattern != pattern) {
+        resumeRegex_ = classicRegex(resumePattern, toSyntaxOptions(flags));
+    }
+}
 
 RegexMatch StdRegex::toRegexMatch(const std::smatch& m) {
     RegexMatch result;
@@ -89,12 +99,14 @@ std::optional<RegexMatch> StdRegex::findFirst(const std::string& str, size_t pos
     // std::sregex_iterator does internally between successive matches.
     auto flags = std::regex_constants::match_default;
     if (pos > 0) {
-        flags |= std::regex_constants::match_not_bol;
-        // match_not_bol is ignored together with match_prev_avail, and then
-        // some standard libraries let ^ match at `pos`
-        if (!hasAnchor_) flags |= std::regex_constants::match_prev_avail;
+        flags |= std::regex_constants::match_not_bol |
+                 std::regex_constants::match_prev_avail;
     }
-    if (!std::regex_search(begin, str.cend(), m, regex_, flags)) {
+    // match_not_bol is ignored together with match_prev_avail, and then some
+    // standard libraries let ^ match at `pos`
+    const std::regex& regex =
+        pos > 0 && resumeRegex_ ? *resumeRegex_ : regex_;
+    if (!std::regex_search(begin, str.cend(), m, regex, flags)) {
         return std::nullopt;
     }
     RegexMatch result = toRegexMatch(m);

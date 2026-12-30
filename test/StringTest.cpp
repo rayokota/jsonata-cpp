@@ -701,4 +701,19 @@ TEST_F(StringTest, replaceWithLimit) {
     }
 }
 
+TEST_F(StringTest, splitKeepsEmptyStrings) {
+    const auto split = [](const std::string& args) {
+        return evalExpr("$split(" + args + ")").dump();
+    };
+    EXPECT_EQ(split("'b1b', /b/"), R"(["","1",""])");
+    EXPECT_EQ(split("'b1b', /(b)/"), R"(["","1",""])");
+    EXPECT_EQ(split("'abb', /b/"), R"(["a","",""])");
+    EXPECT_EQ(split("'b', /b/"), R"(["",""])");
+    EXPECT_EQ(split("'abb', /b/, 2"), R"(["a",""])");
+    EXPECT_EQ(split("'a1b2c', /[0-9]/, 1.5"), R"(["a","b"])");
+    EXPECT_EQ(split("'a,b,c', ',', 1.5"), R"(["a"])");
+    EXPECT_EQ(split("'abc', /x/"), R"(["abc"])");
+    EXPECT_EQ(split("'a, b;c', /\\s*(,|;)\\s*/"), R"(["a","b","c"])");
+}
+
 } // namespace jsonata

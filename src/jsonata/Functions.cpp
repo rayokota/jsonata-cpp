@@ -1234,12 +1234,12 @@ Functions::getFunctionRegistry() {
                          // limit.intValue()<0) throw new JException("D3020",
                          // -1, str);
                          if (isNumber(args[2])) {
-                             limit = Utils::toLong(args[2]);
-
-                             // Check for negative limit
-                             if (limit < 0) {
-                                 throw JException("D3020", -1, "split");
-                             }
+                             // A string separator ignores a fraction, as in
+                             // jsonata-js
+                             const double value = Utils::toDouble(args[2]);
+                             limit = toMatchLimit(
+                                 isString(args[1]) ? std::floor(value) : value,
+                                 "D3020");
                          } else if (args[2].has_value()) {
                              // Third argument is provided but not a number -
                              // signature mismatch

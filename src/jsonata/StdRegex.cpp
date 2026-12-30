@@ -114,11 +114,16 @@ std::vector<RegexMatch> StdRegex::findAll(const std::string& str) const {
 
 std::vector<std::string> StdRegex::split(const std::string& str) const {
     std::vector<std::string> results;
-    std::sregex_token_iterator it(str.begin(), str.end(), regex_, -1);
-    std::sregex_token_iterator end;
-    for (; it != end; ++it) {
-        results.push_back(*it);
+    // Not std::sregex_token_iterator, which leaves out an empty last segment
+    size_t start = 0;
+    std::sregex_iterator end;
+    for (std::sregex_iterator it(str.begin(), str.end(), regex_); it != end;
+         ++it) {
+        const auto position = static_cast<size_t>(it->position());
+        results.push_back(str.substr(start, position - start));
+        start = position + static_cast<size_t>(it->length());
     }
+    results.push_back(str.substr(start));
     return results;
 }
 

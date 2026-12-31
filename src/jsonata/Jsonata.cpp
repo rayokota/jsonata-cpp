@@ -2135,13 +2135,6 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
             // ((List)input).get(index) : null;
             if (index >= 0 && index < static_cast<int64_t>(inputSequence.size())) {
                 auto item = inputSequence[index];
-                // Preserve JSON null at this index (vs. out-of-bounds, which is
-                // undefined). An empty std::any here means the element was a
-                // JSON null; promote it to NULL_VALUE so downstream
-                // has_value() filtering keeps it.
-                if (!item.has_value()) {
-                    item = Utils::NULL_VALUE;
-                }
                 // Java reference line 505: if(item instanceof List)
                 if (Utils::isArray(item)) {
                     results = Utils::arrayify(item);
@@ -2256,6 +2249,12 @@ static std::any integerToAny(const Json& j) {
     return j.template get<int64_t>();
 }
 
+// A null in an array or object is a value. Only as the whole input it means that
+// there is no input.
+static std::any nullToValue(std::any value) {
+    return value.has_value() ? std::move(value) : Utils::NULL_VALUE;
+}
+
 /* static */ std::any Jsonata::orderedJsonToAny(
     const nlohmann::ordered_json& j) {
     if (j.is_null()) return std::any{};
@@ -2266,13 +2265,15 @@ static std::any integerToAny(const Json& j) {
     if (j.is_array()) {
         std::vector<std::any> out;
         out.reserve(j.size());
-        for (const auto& el : j) out.push_back(orderedJsonToAny(el));
+        for (const auto& el : j) {
+            out.push_back(nullToValue(orderedJsonToAny(el)));
+        }
         return out;
     }
     if (j.is_object()) {
         nlohmann::ordered_map<std::string, std::any> m;
         for (auto it = j.begin(); it != j.end(); ++it) {
-            m[it.key()] = orderedJsonToAny(it.value());
+            m[it.key()] = nullToValue(orderedJsonToAny(it.value()));
         }
         return m;
     }
@@ -2360,13 +2361,15 @@ static std::any integerToAny(const Json& j) {
     if (j.is_array()) {
         std::vector<std::any> out;
         out.reserve(j.size());
-        for (const auto& el : j) out.push_back(jsonToAny(el));
+        for (const auto& el : j) {
+            out.push_back(nullToValue(jsonToAny(el)));
+        }
         return out;
     }
     if (j.is_object()) {
         nlohmann::ordered_map<std::string, std::any> m;
         for (auto it = j.begin(); it != j.end(); ++it) {
-            m[it.key()] = jsonToAny(it.value());
+            m[it.key()] = nullToValue(jsonToAny(it.value()));
         }
         return m;
     }
@@ -3169,6 +3172,8 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                             [&](const std::any& a, const std::any& b) -> bool {
                         if (!a.has_value() && !b.has_value()) return true;
                         if (!a.has_value() || !b.has_value()) return false;
+                        if (Utils::isNullValue(a) && Utils::isNullValue(b))
+                            return true;
                         if (a.type() == typeid(std::string) &&
                             b.type() == typeid(std::string))
                             return std::any_cast<std::string>(a) ==

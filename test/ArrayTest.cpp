@@ -118,8 +118,10 @@ TEST_F(ArrayTest, sortKeepsOrderOfEqualItems) {
     const std::vector<std::pair<std::string, std::string>> cases = {
         {"$l.v > $r.v", "[3,5,1,2,4]"},
         {"$l.v < $r.v", "[1,2,4,3,5]"},
+        // As in jsonata-js, any number other than 0 swaps the items
         {"$l.v - $r.v", "[3,5,1,2,4]"},
-        {"$r.v - $l.v", "[1,2,4,3,5]"},
+        {"$r.v - $l.v", "[3,5,1,2,4]"},
+        {"$l.v > $r.v ? 1 : 0", "[3,5,1,2,4]"},
         {"false", "[1,2,3,4,5]"},
         // Inconsistent, but the result has all the items
         {"true", "[5,4,3,2,1]"},
@@ -128,6 +130,19 @@ TEST_F(ArrayTest, sortKeepsOrderOfEqualItems) {
     for (const auto& [body, expected] : cases) {
         Jsonata expression("$sort($, function($l, $r) { " + body + " }).k");
         EXPECT_EQ(expression.evaluate(data).dump(), expected) << body;
+    }
+}
+
+TEST_F(ArrayTest, sortMergesInTheOrderOfJsonataJs) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$sort([1,2,1], function($l, $r) { $l != $r })", "[1,1,2]"},
+        {"$sort([1,2], function($l, $r) { $l - $r })", "[2,1]"},
+        {"$sort([3,1,2,5,4], function($l, $r) { $l - $r })", "[4,5,2,1,3]"},
+        {"$sort([1,2], function($l, $r) { [false] })", "[2,1]"},
+        {"$sort([1,2], function($l, $r) { null })", "[1,2]"},
+        {"$sort([1,2], function($l, $r) { '' })", "[1,2]"}};
+    for (const auto& [text, expected] : cases) {
+        EXPECT_EQ(Jsonata(text).evaluate(nullptr).dump(), expected) << text;
     }
 }
 

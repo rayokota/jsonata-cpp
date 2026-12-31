@@ -455,6 +455,10 @@ static bool isDeepEqualForDistinct(const std::any& lhs, const std::any& rhs) {
         return false;
     }
 
+    if (Utils::isNullValue(lhs)) {
+        return true;
+    }
+
     try {
         // Compare basic types
         if (lhs.type() == typeid(std::string)) {
@@ -1920,18 +1924,12 @@ int64_t Functions::getFunctionArity(const std::any& func) {
     }
 }
 
-// An empty item of an array or object is a JSON null of the input. As an
-// argument it has to be the null value, since an empty one is missing.
-static std::any itemArg(const std::any& item) {
-    return item.has_value() ? item : Utils::NULL_VALUE;
-}
-
 Utils::JList Functions::hofFuncArgs(const std::any& func, const std::any& arg1,
                                     const std::any& arg2,
                                     const std::any& arg3) {
     Utils::JList func_args;
     // The first arg (the value) is required
-    func_args.push_back(itemArg(arg1));
+    func_args.push_back(arg1);
 
     // The other two are optional - only supply them if the function can take
     // them
@@ -2142,7 +2140,7 @@ std::any Functions::foldLeft(const Utils::JList& args) {
         size_t index;
 
         if (!initArg.has_value() && !sequence.empty()) {
-            result = itemArg(sequence[0]);
+            result = sequence[0];
             index = 1;
         } else {
             result = initArg;
@@ -2152,7 +2150,7 @@ std::any Functions::foldLeft(const Utils::JList& args) {
         while (index < sequence.size()) {
             Utils::JList funcArgs;
             funcArgs.push_back(result);
-            funcArgs.push_back(itemArg(sequence[index]));
+            funcArgs.push_back(sequence[index]);
             if (arity >= 3) {
                 funcArgs.push_back(static_cast<int64_t>(index));
             }
@@ -3996,27 +3994,35 @@ std::optional<std::string> Functions::formatNumber(
 // Sorts the items with a function that says if its first argument goes after the
 // second. Otherwise they keep their order. This is not std::stable_sort, whose
 // behavior is undefined if the function is inconsistent.
+// The items are split and merged in the same order as in jsonata-js, so that the
+// result is the same even then.
 template <typename GoesAfter>
-static void mergeSort(Utils::JList& items, const GoesAfter& goesAfter) {
-    const size_t size = items.size();
-    std::vector<std::any> merged(size);
-    for (size_t width = 1; width < size; width *= 2) {
-        for (size_t start = 0; start < size; start += 2 * width) {
-            const size_t middle = std::min(start + width, size);
-            const size_t end = std::min(start + 2 * width, size);
-            size_t left = start;
-            size_t right = middle;
-            for (size_t i = start; i < end; i++) {
-                const bool takeRight =
-                    left == middle ||
-                    (right < end && goesAfter(items[left], items[right]));
-                merged[i] = std::move(items[takeRight ? right++ : left++]);
-            }
-        }
-        for (size_t i = 0; i < size; i++) {
-            items[i] = std::move(merged[i]);
-        }
+static void mergeSort(std::vector<std::any>& items, const GoesAfter& goesAfter) {
+    if (items.size() <= 1) return;
+    const auto middle =
+        items.begin() + static_cast<std::ptrdiff_t>(items.size() / 2);
+    std::vector<std::any> left(std::make_move_iterator(items.begin()),
+                               std::make_move_iterator(middle));
+    std::vector<std::any> right(std::make_move_iterator(middle),
+                                std::make_move_iterator(items.end()));
+    mergeSort(left, goesAfter);
+    mergeSort(right, goesAfter);
+    size_t l = 0;
+    size_t r = 0;
+    for (auto& item : items) {
+        const bool takeRight =
+            l == left.size() ||
+            (r < right.size() && goesAfter(left[l], right[r]));
+        item = std::move(takeRight ? right[r++] : left[l++]);
     }
+}
+
+// Whether JavaScript takes the value as true. Unlike for $boolean, arrays and
+// objects always are.
+static bool isTruthy(const std::any& value) {
+    if (isArray(value) || isObject(value)) return true;
+    if (Functions::isLambda(value) || Utils::isFunction(value)) return true;
+    return Functions::toBoolean(value).value_or(false);
 }
 
 // Context-aware sort function with lambda comparator support
@@ -4070,11 +4076,8 @@ std::any Functions::sortWithContext(const Utils::JList& args,
         }
 
         mergeSort(result, [&](const std::any& a, const std::any& b) {
-            const auto swap =
-                instance->apply(comparator, {itemArg(a), itemArg(b)}, input,
-                                environment);
-            return Utils::isNumeric(swap) ? Utils::toDouble(swap) > 0
-                                          : toBoolean(swap).value_or(false);
+            return isTruthy(
+                instance->apply(comparator, {a, b}, input, environment));
         });
     } else {
         // Natural ordering for homogeneous arrays - same logic as basic sort

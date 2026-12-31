@@ -679,6 +679,8 @@ TEST_F(StringTest, replaceWithAnchor) {
     EXPECT_EQ(evalExpr("$replace('aab', /^a|\\ba/, 'x', 5)"), "xab");
     EXPECT_EQ(evalExpr("$replace('a^a', /^a|\\^/, 'x')"), "xxa");
     EXPECT_EQ(evalExpr("$replace('aab', /(^a)|(b)/, '[$1$2]')"), "[a]a[b]");
+    // the ^ is a character of the class
+    EXPECT_EQ(evalExpr("$replace('^a^', /[[:alpha:]^]/, 'x')"), "xxx");
 }
 
 TEST_F(StringTest, replaceWithLimit) {
@@ -727,6 +729,10 @@ TEST_F(StringTest, regexCalledAsFunctionReturnsGroups) {
               R"(["a","b",null,null])");
     EXPECT_EQ(evalExpr("('xabcd' ~> /(a)(b)|(c)(d)/).next().groups").dump(),
               R"([null,null,"c","d"])");
+    // A group that didn't match is undefined, not null
+    EXPECT_EQ(evalExpr("$map(('b' ~> /(a)?(b)/).groups, $uppercase)"), "B");
+    EXPECT_EQ(evalExpr("$map(('b' ~> /(a)?(b)/).groups, $exists)").dump(), "[false,true]");
+    EXPECT_EQ(evalExpr("$exists(('b' ~> /(a)?(b)/).groups[0])"), false);
     EXPECT_EQ(evalExpr("('hello' ~> /l/).groups").dump(), "[]");
     EXPECT_EQ(evalExpr("('hello' ~> /l/).match"), "l");
 }

@@ -49,6 +49,17 @@ std::string withoutStartAnchors(const std::string& pattern) {
         if (c == '\\' && i + 1 < pattern.size()) {
             result += pattern[++i];  // the escaped character
         } else if (inClass) {
+            // the ] of [:alpha:], [.a.] or [=a=] doesn't end the class
+            if (c == '[' && i + 1 < pattern.size() &&
+                std::string(":.=").find(pattern[i + 1]) != std::string::npos) {
+                const size_t end =
+                    pattern.find(std::string{pattern[i + 1], ']'}, i + 2);
+                if (end != std::string::npos) {
+                    result += pattern.substr(i + 1, end + 1 - i);
+                    i = end + 1;
+                    continue;
+                }
+            }
             inClass = c != ']';
         } else {
             inClass = c == '[';

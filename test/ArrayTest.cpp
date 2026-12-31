@@ -139,6 +139,7 @@ TEST_F(ArrayTest, sortMergesInTheOrderOfJsonataJs) {
         {"$sort([1,2], function($l, $r) { $l - $r })", "[2,1]"},
         {"$sort([3,1,2,5,4], function($l, $r) { $l - $r })", "[4,5,2,1,3]"},
         {"$sort([1,2], function($l, $r) { [false] })", "[2,1]"},
+        {"$sort([1,2], function($l, $r) { /x/ })", "[2,1]"},
         {"$sort([1,2], function($l, $r) { null })", "[1,2]"},
         {"$sort([1,2], function($l, $r) { '' })", "[1,2]"}};
     for (const auto& [text, expected] : cases) {

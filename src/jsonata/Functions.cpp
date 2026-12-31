@@ -4022,6 +4022,7 @@ static void mergeSort(std::vector<std::any>& items, const GoesAfter& goesAfter) 
 static bool isTruthy(const std::any& value) {
     if (isArray(value) || isObject(value)) return true;
     if (Functions::isLambda(value) || Utils::isFunction(value)) return true;
+    if (value.type() == typeid(std::shared_ptr<IRegex>)) return true;
     return Functions::toBoolean(value).value_or(false);
 }
 

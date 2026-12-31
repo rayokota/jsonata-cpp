@@ -29,23 +29,64 @@ TEST_F(NullSafetyTest, testNullSafety) {
     r = Jsonata("$keys(null)").evaluate(nullptr);
     EXPECT_TRUE(r.is_null());
 
-    r = Jsonata("$map(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$filter(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$single(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
-
-    r = Jsonata("$reduce(null, $uppercase)").evaluate(nullptr);
-    EXPECT_TRUE(r.is_null());
+    // null is a value, not a missing argument
+    const std::vector<std::vector<std::string>> errors = {
+        {"$map(null, $uppercase)", "T0410"},
+        {"$filter(null, $uppercase)", "T0410"},
+        {"$single(null, $uppercase)", "T0410"},
+        {"$reduce(null, $uppercase)", "D3050"}};
+    for (const auto& c : errors) {
+        try {
+            Jsonata(c[0]).evaluate(nullptr);
+            ADD_FAILURE() << c[0];
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c[1]) << c[0];
+        }
+    }
 
     r = Jsonata("$lookup(null, 'anykey')").evaluate(nullptr);
     EXPECT_TRUE(r.is_null());
 
     r = Jsonata("$spread(null)").evaluate(nullptr);
     EXPECT_TRUE(r.is_null());
+}
+
+TEST_F(NullSafetyTest, testNullItemsOfInput) {
+    const auto input = nlohmann::ordered_json::parse(
+        R"({"a":[null,1],"n":[null],"o":{"k":null}})");
+    const std::vector<std::vector<std::string>> errors = {
+        {"$map(a, $floor)", "T0410"},
+        {"$map(a, $sum)", "T0412"},
+        {"$filter(a, $floor)", "T0410"},
+        {"$single(n, $length)", "T0410"},
+        {"$each(o, $uppercase)", "T0410"},
+        {"$sift(o, $uppercase)", "T0410"}};
+    for (const auto& c : errors) {
+        try {
+            Jsonata(c[0]).evaluate(input);
+            ADD_FAILURE() << c[0];
+        } catch (const JException& e) {
+            EXPECT_EQ(e.getError(), c[1]) << c[0];
+        }
+    }
+    const std::vector<std::vector<std::string>> results = {
+        {"$map(a, function($v) { $v })", "[null,1]"},
+        {"$map(a, $type)", R"(["null","number"])"},
+        {"function($x)<a<l>:n>{$count($x)}(n)", "1"},
+        {"n = [null]", "true"},
+        {"$distinct([null, 1, null])", "[null,1]"},
+        {"$distinct($append(a, n))", "[null,1]"},
+        {"o ~> |$|{'j':1}|", R"({"k":null,"j":1})"},
+        {"o ~> |$|{},'k'|", "{}"},
+        {"a[0]", "null"},
+        {"$exists(a[0])", "true"},
+        {"$map(a, function($v) { $exists($v) })", "[true,true]"},
+        {"$each(o, $type)", R"("null")"},
+        {"$reduce(a, function($x, $y) { $type($x) & $type($y) })", R"("nullnumber")"},
+        {"$filter([a, a], function($v) { $v = null })", "[null,null]"}};
+    for (const auto& c : results) {
+        EXPECT_EQ(Jsonata(c[0]).evaluate(input).dump(), c[1]) << c[0];
+    }
 }
 
 TEST_F(NullSafetyTest, testFilterNull) {

@@ -445,7 +445,7 @@ TEST_F(StringTest, evalRegexCheckAnswerDataTest) {
     EXPECT_EQ(result["start"].get<long long>(), 2);
     EXPECT_EQ(result["end"].get<long long>(), 3);
     ASSERT_TRUE(result["groups"].is_array());
-    EXPECT_EQ(result["groups"][0].get<std::string>(), "l");
+    EXPECT_TRUE(result["groups"].empty());
 }
 
 TEST_F(StringTest, evalRegexCallNextTest) {
@@ -456,7 +456,7 @@ TEST_F(StringTest, evalRegexCallNextTest) {
     EXPECT_EQ(result["start"].get<long long>(), 3);
     EXPECT_EQ(result["end"].get<long long>(), 4);
     ASSERT_TRUE(result["groups"].is_array());
-    EXPECT_EQ(result["groups"][0].get<std::string>(), "l");
+    EXPECT_TRUE(result["groups"].empty());
 }
 
 TEST_F(StringTest, DISABLED_replaceTest) {
@@ -665,6 +665,105 @@ TEST_F(StringTest, nullArgMessage) {
         EXPECT_STREQ(ex.what(),
                      "Argument 3 of Object substring does not match Object "
                      "signature");
+    }
+}
+
+TEST_F(StringTest, replaceWithAnchor) {
+    EXPECT_EQ(evalExpr("$replace('aab', /^a/, 'x')"), "xab");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|b/, 'x')"), "xax");
+    EXPECT_EQ(evalExpr("$replace('aab', /[^b]/, 'x')"), "xxb");
+    EXPECT_EQ(evalExpr("$replace('aab', /\\ba/, 'x')"), "xab");
+    // ^ doesn't match again, and \b still sees the character before
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\ba/, 'x')"), "xab");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\Ba/, 'x')"), "xxb");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a|\\ba/, 'x', 5)"), "xab");
+    EXPECT_EQ(evalExpr("$replace('a^a', /^a|\\^/, 'x')"), "xxa");
+    EXPECT_EQ(evalExpr("$replace('aab', /(^a)|(b)/, '[$1$2]')"), "[a]a[b]");
+    // the ^ is a character of the class
+    EXPECT_EQ(evalExpr("$replace('^a^', /[[:alpha:]^]/, 'x')"), "xxx");
+}
+
+TEST_F(StringTest, replaceWithLimit) {
+    // The replaced text is not searched again
+    EXPECT_EQ(evalExpr("$replace('abc', /[a-c]/, 'x$0', 2)"), "xaxbc");
+    EXPECT_EQ(evalExpr("$replace('bbbb', /b/, 'xb', 2)"), "xbxbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'xb', 2)"), "xbxbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', /b/, 'x', 1.5)"), "xxbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'x', 0)"), "bbbb");
+    EXPECT_EQ(evalExpr("$replace('bbbb', 'b', 'x', 9)"), "xxxx");
+    EXPECT_EQ(evalExpr("$replace('aab', /^a/, 'x', 2)"), "xab");
+    // A string is not a regular expression, and has no groups
+    EXPECT_EQ(evalExpr("$replace('a.b.c', '.', '$0', 1)"), "a$0b.c");
+    EXPECT_EQ(evalExpr("$replace('hello', /l/, function($m) { "
+                       "$uppercase($m.match) }, 1)"),
+              "heLlo");
+    EXPECT_EQ(evalExpr("$replace('hello', /l/, function($m) { 1 }, 0)"),
+              "hello");
+    for (const char* limit : {"-1", "-0.5", "-2"}) {
+        try {
+            evalExpr("$replace('abc', 'b', 'x', " + std::string(limit) + ")");
+            ADD_FAILURE() << "Expected JException for " << limit;
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "D3011") << limit;
+        }
+    }
+}
+
+TEST_F(StringTest, splitKeepsEmptyStrings) {
+    const auto split = [](const std::string& args) {
+        return evalExpr("$split(" + args + ")").dump();
+    };
+    EXPECT_EQ(split("'b1b', /b/"), R"(["","1",""])");
+    EXPECT_EQ(split("'b1b', /(b)/"), R"(["","1",""])");
+    EXPECT_EQ(split("'abb', /b/"), R"(["a","",""])");
+    EXPECT_EQ(split("'b', /b/"), R"(["",""])");
+    EXPECT_EQ(split("'abb', /b/, 2"), R"(["a",""])");
+    EXPECT_EQ(split("'a1b2c', /[0-9]/, 1.5"), R"(["a","b"])");
+    EXPECT_EQ(split("'a,b,c', ',', 1.5"), R"(["a"])");
+    EXPECT_EQ(split("'abc', /x/"), R"(["abc"])");
+    EXPECT_EQ(split("'a, b;c', /\\s*(,|;)\\s*/"), R"(["a","b","c"])");
+}
+
+TEST_F(StringTest, regexCalledAsFunctionReturnsGroups) {
+    EXPECT_EQ(evalExpr("('xabcd' ~> /(a)(b)|(c)(d)/).groups").dump(),
+              R"(["a","b",null,null])");
+    EXPECT_EQ(evalExpr("('xabcd' ~> /(a)(b)|(c)(d)/).next().groups").dump(),
+              R"([null,null,"c","d"])");
+    // A group that didn't match is undefined, not null
+    EXPECT_EQ(evalExpr("$map(('b' ~> /(a)?(b)/).groups, $uppercase)"), "B");
+    EXPECT_EQ(evalExpr("$map(('b' ~> /(a)?(b)/).groups, $exists)").dump(), "[false,true]");
+    EXPECT_EQ(evalExpr("$exists(('b' ~> /(a)?(b)/).groups[0])"), false);
+    EXPECT_EQ(evalExpr("('hello' ~> /l/).groups").dump(), "[]");
+    EXPECT_EQ(evalExpr("('hello' ~> /l/).match"), "l");
+}
+
+TEST_F(StringTest, numberFromString) {
+    const std::vector<std::pair<std::string, double>> valid = {
+        {"12.50", 12.5}, {"-1e2", -100}, {"007", 7},   {"1E+3", 1000},
+        {"0x1f", 31},    {"0X1F", 31},   {"0o17", 15}, {"0O17", 15},
+        {"0b11", 3},     {"0B11", 3},    {"1e-400", 0},
+        {"0xFFFFFFFFFFFFFFFFFF", 4722366482869645213696.0},
+        // rounded once
+        {"0x200000000000011", 144115188075855904.0},
+        {"0b1000000000000000000000000000000000000000000000000000010001",
+         144115188075855904.0},
+        {"0x20000000000001", 9007199254740992.0},
+        {"0x20000000000003", 9007199254740996.0},
+        {"0x100000000000008000000001", 4951760157141522199108124672.0}};
+    for (const auto& [text, expected] : valid) {
+        EXPECT_EQ(Jsonata("$number($)").evaluate(nlohmann::ordered_json(text)).get<double>(), expected)
+            << text;
+    }
+    for (const std::string text :
+         {"", "abc", " 1", "1 ", "1.", ".5", "+5", "1_000", "nan", "inf",
+          "Infinity", "1e999", "1e", "-", "0x", "0xg", "0o8", "0b2", "0b1_1",
+          "-0x1", "0x-1", "0x1p3", "5\n"}) {
+        try {
+            Jsonata("$number($)").evaluate(nlohmann::ordered_json(text));
+            ADD_FAILURE() << "Expected JException for " << text;
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "D3030") << text;
+        }
     }
 }
 

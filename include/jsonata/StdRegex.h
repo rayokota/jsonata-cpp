@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <optional>
 #include <regex>
 
 #include "jsonata/IRegex.h"
@@ -35,6 +36,9 @@ class StdRegex : public IRegex {
 
   private:
     std::regex regex_;
+    // For searching from a later position, where ^ doesn't match. Only set if
+    // the pattern has a ^ outside of a [^...].
+    std::optional<std::regex> resumeRegex_;
     static RegexMatch toRegexMatch(const std::smatch& m);
 };
 

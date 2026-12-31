@@ -26,6 +26,10 @@
 #pragma once
 
 #include <any>
+#include <type_traits>
+#include <limits>
+#include <cstdint>
+#include <cmath>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -473,6 +477,67 @@ std::any jsonata_evaluate(const std::string& expression, const std::any& input);
 
 // Template implementations (must be in header for templates)
 
+namespace detail {
+
+// The number as a T. Throws std::bad_any_cast if it isn't a number, or if T can't
+// hold it: 2.5 isn't an int, and -1 isn't an unsigned int.
+template <typename T>
+T toNumber(const std::any& arg) {
+    using Limits = std::numeric_limits<T>;
+    if (const T* number = std::any_cast<T>(&arg)) return *number;
+    if (!Utils::isNumber(arg)) throw std::bad_any_cast();
+    if constexpr (std::is_floating_point_v<T>) {
+        const double number = Utils::toDouble(arg);
+        if (std::isfinite(number) &&
+            std::abs(number) > static_cast<long double>((Limits::max)())) {
+            throw std::bad_any_cast();
+        }
+        return static_cast<T>(number);
+    } else if (const double* real = std::any_cast<double>(&arg)) {
+        const double end = std::ldexp(1.0, Limits::digits);
+        const double start = Limits::is_signed ? -end : 0.0;
+        // false for NaN
+        if (!(*real >= start && *real < end &&
+              *real == std::trunc(*real))) {
+            throw std::bad_any_cast();
+        }
+        return static_cast<T>(*real);
+    } else {
+        const uint64_t* large = std::any_cast<uint64_t>(&arg);
+        const int64_t integer = large ? 0 : Utils::toLong(arg);
+        // The conversion back gives another value if it doesn't fit
+        const T result =
+            large ? static_cast<T>(*large) : static_cast<T>(integer);
+        const bool fits =
+            large ? result >= T{} && static_cast<uint64_t>(result) == *large
+                  : (result < T{}) == (integer < 0) &&
+                        static_cast<int64_t>(result) == integer;
+        if (!fits) throw std::bad_any_cast();
+        return result;
+    }
+}
+
+// Throws T0410 for the argument at the index
+[[noreturn]] void throwArgumentError(size_t index, const std::string& name);
+
+// An argument of a function with typed parameters
+template <typename A>
+decltype(auto) typedArgument(const std::vector<std::any>& args, size_t index,
+                             const std::string& name) {
+    using T = std::remove_cv_t<std::remove_reference_t<A>>;
+    try {
+        if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+            return toNumber<T>(args[index]);
+        } else {
+            return std::any_cast<A>(args[index]);
+        }
+    } catch (const std::bad_any_cast&) {
+        throwArgumentError(index, name);
+    }
+}
+
+}  // namespace detail
+
 template <typename R>
 void Jsonata::registerFunction(const std::string& name,
                                std::function<R()> implementation) {
@@ -496,7 +561,7 @@ void Jsonata::registerFunction(const std::string& name,
             throw JException("S0410", -1,
                              "Function " + name + " expects 1 argument, got 0");
         }
-        A arg = std::any_cast<A>(args[0]);
+        A arg = detail::typedArgument<A>(args, 0, name);
         if constexpr (std::is_void_v<R>) {
             implementation(arg);
             return std::any{};
@@ -517,8 +582,8 @@ void Jsonata::registerFunction(const std::string& name,
                              "Function " + name + " expects 2 arguments, got " +
                                  std::to_string(args.size()));
         }
-        A arg1 = std::any_cast<A>(args[0]);
-        B arg2 = std::any_cast<B>(args[1]);
+        A arg1 = detail::typedArgument<A>(args, 0, name);
+        B arg2 = detail::typedArgument<B>(args, 1, name);
         if constexpr (std::is_void_v<R>) {
             implementation(arg1, arg2);
             return std::any{};
@@ -539,9 +604,9 @@ void Jsonata::registerFunction(const std::string& name,
                              "Function " + name + " expects 3 arguments, got " +
                                  std::to_string(args.size()));
         }
-        A arg1 = std::any_cast<A>(args[0]);
-        B arg2 = std::any_cast<B>(args[1]);
-        C arg3 = std::any_cast<C>(args[2]);
+        A arg1 = detail::typedArgument<A>(args, 0, name);
+        B arg2 = detail::typedArgument<B>(args, 1, name);
+        C arg3 = detail::typedArgument<C>(args, 2, name);
         if constexpr (std::is_void_v<R>) {
             implementation(arg1, arg2, arg3);
             return std::any{};
@@ -562,10 +627,10 @@ void Jsonata::registerFunction(const std::string& name,
                              "Function " + name + " expects 4 arguments, got " +
                                  std::to_string(args.size()));
         }
-        A arg1 = std::any_cast<A>(args[0]);
-        B arg2 = std::any_cast<B>(args[1]);
-        C arg3 = std::any_cast<C>(args[2]);
-        D arg4 = std::any_cast<D>(args[3]);
+        A arg1 = detail::typedArgument<A>(args, 0, name);
+        B arg2 = detail::typedArgument<B>(args, 1, name);
+        C arg3 = detail::typedArgument<C>(args, 2, name);
+        D arg4 = detail::typedArgument<D>(args, 3, name);
         if constexpr (std::is_void_v<R>) {
             implementation(arg1, arg2, arg3, arg4);
             return std::any{};

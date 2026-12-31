@@ -2085,6 +2085,15 @@ std::any Jsonata::evaluateParent(std::shared_ptr<Parser::Symbol> expr,
     return std::any{};
 }
 
+// The index that a number stands for: it is rounded down, also if it is negative
+static int64_t toIndex(const std::any& number) {
+    if (number.type() != typeid(double)) return Utils::toLong(number);
+    // Larger numbers are not in any array, and may not fit in an int64_t
+    constexpr double limit = 1e15;
+    const double value = std::floor(std::any_cast<double>(number));
+    return static_cast<int64_t>(std::max(-limit, std::min(limit, value)));
+}
+
 std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
                                  const std::any& input,
                                  std::shared_ptr<Frame> environment) {
@@ -2115,7 +2124,7 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
             if (!Utils::isNumber(predicate->value)) {
                 return std::any{};  // Invalid predicate type
             }
-            int64_t index = Utils::toLong(predicate->value);
+            int64_t index = toIndex(predicate->value);
 
             // Java: if (index < 0) index = ((List)input).size() + index;
             if (index < 0) {
@@ -2126,13 +2135,6 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
             // ((List)input).get(index) : null;
             if (index >= 0 && index < static_cast<int64_t>(inputSequence.size())) {
                 auto item = inputSequence[index];
-                // Preserve JSON null at this index (vs. out-of-bounds, which is
-                // undefined). An empty std::any here means the element was a
-                // JSON null; promote it to NULL_VALUE so downstream
-                // has_value() filtering keeps it.
-                if (!item.has_value()) {
-                    item = Utils::NULL_VALUE;
-                }
                 // Java reference line 505: if(item instanceof List)
                 if (Utils::isArray(item)) {
                     results = Utils::arrayify(item);
@@ -2182,8 +2184,7 @@ std::any Jsonata::evaluateFilter(std::shared_ptr<Parser::Symbol> predicate,
                 try {
                     auto numArray = Utils::arrayify(res);
                     for (const auto& ires : numArray) {
-                        // round it down (following Java logic)
-                        int64_t ii = Utils::toLong(ires);
+                        int64_t ii = toIndex(ires);
 
                         if (ii < 0) {
                             // count in from end of array
@@ -2248,6 +2249,12 @@ static std::any integerToAny(const Json& j) {
     return j.template get<int64_t>();
 }
 
+// A null in an array or object is a value. Only as the whole input it means that
+// there is no input.
+static std::any nullToValue(std::any value) {
+    return value.has_value() ? std::move(value) : Utils::NULL_VALUE;
+}
+
 /* static */ std::any Jsonata::orderedJsonToAny(
     const nlohmann::ordered_json& j) {
     if (j.is_null()) return std::any{};
@@ -2258,13 +2265,15 @@ static std::any integerToAny(const Json& j) {
     if (j.is_array()) {
         std::vector<std::any> out;
         out.reserve(j.size());
-        for (const auto& el : j) out.push_back(orderedJsonToAny(el));
+        for (const auto& el : j) {
+            out.push_back(nullToValue(orderedJsonToAny(el)));
+        }
         return out;
     }
     if (j.is_object()) {
         nlohmann::ordered_map<std::string, std::any> m;
         for (auto it = j.begin(); it != j.end(); ++it) {
-            m[it.key()] = orderedJsonToAny(it.value());
+            m[it.key()] = nullToValue(orderedJsonToAny(it.value()));
         }
         return m;
     }
@@ -2352,13 +2361,15 @@ static std::any integerToAny(const Json& j) {
     if (j.is_array()) {
         std::vector<std::any> out;
         out.reserve(j.size());
-        for (const auto& el : j) out.push_back(jsonToAny(el));
+        for (const auto& el : j) {
+            out.push_back(nullToValue(jsonToAny(el)));
+        }
         return out;
     }
     if (j.is_object()) {
         nlohmann::ordered_map<std::string, std::any> m;
         for (auto it = j.begin(); it != j.end(); ++it) {
-            m[it.key()] = jsonToAny(it.value());
+            m[it.key()] = nullToValue(jsonToAny(it.value()));
         }
         return m;
     }
@@ -2475,18 +2486,72 @@ static std::any integerToAny(const Json& j) {
     return nlohmann::json();
 }
 
+void detail::throwArgumentError(size_t index, const std::string& name) {
+    throw JException("T0410", -1, std::to_string(index + 1), name);
+}
+
+template <typename From, typename To>
+static bool convertType(std::any& value) {
+    const From* number = std::any_cast<From>(&value);
+    if (!number) return false;
+    value = static_cast<To>(*number);
+    return true;
+}
+
+// Converts the numbers in a value from host code, also in arrays and objects, to
+// the types that are used here: int64_t, uint64_t and double. The results of a
+// function are converted when it is called.
+static void convertHostNumbers(std::any& value) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (auto* list = std::any_cast<Utils::JList>(&value)) {
+        if (list->isRange()) return;
+        for (auto& item : static_cast<std::vector<std::any>&>(*list)) {
+            convertHostNumbers(item);
+        }
+    } else if (auto* array = std::any_cast<std::vector<std::any>>(&value)) {
+        for (auto& item : *array) convertHostNumbers(item);
+    } else if (auto* object = std::any_cast<Object>(&value)) {
+        for (auto& entry : *object) convertHostNumbers(entry.second);
+    } else if (auto* function = std::any_cast<JFunction>(&value)) {
+        if (!function->implementation) return;
+        function->implementation =
+            [implementation = function->implementation](
+                const Utils::JList& args, const std::any& input,
+                std::shared_ptr<Frame> environment) {
+                std::any result = implementation(args, input, environment);
+                convertHostNumbers(result);
+                return result;
+            };
+    } else if (value.type() != typeid(int64_t) &&
+               value.type() != typeid(uint64_t)) {
+        // int64_t is long on some platforms and long long on others
+        convertType<short, int64_t>(value) || convertType<int, int64_t>(value) ||
+            convertType<long, int64_t>(value) ||
+            convertType<long long, int64_t>(value) ||
+            convertType<unsigned short, uint64_t>(value) ||
+            convertType<unsigned int, uint64_t>(value) ||
+            convertType<unsigned long, uint64_t>(value) ||
+            convertType<unsigned long long, uint64_t>(value) ||
+            convertType<float, double>(value);
+    }
+}
+
 // Missing public API methods from Java
 
 void Jsonata::assign(const std::string& name, const std::any& value) {
     if (environment_) {
-        environment_->bind(name, value);
+        std::any converted = value;
+        convertHostNumbers(converted);
+        environment_->bind(name, converted);
     }
 }
 
 void Jsonata::registerFunction(const std::string& name,
                                const JFunction& implementation) {
     if (environment_) {
-        environment_->bind(name, std::any(implementation));
+        std::any function = implementation;
+        convertHostNumbers(function);
+        environment_->bind(name, function);
     }
 }
 
@@ -2679,7 +2744,9 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
         for (const auto& [key, value] : bindings->getBindings()) {
-            exec_env->bind(key, value);
+            std::any converted = value;
+            convertHostNumbers(converted);
+            exec_env->bind(key, converted);
         }
         // and the runtime bounds that go with the callbacks copied above, so
         // that an evaluation nested in this one (whose frames descend from
@@ -2709,9 +2776,9 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
         processedInput = sequence;
     }
 
-    // CRITICAL: put the processed input (which may be wrapped) into the
-    // fresh execution environment as the root object "$"
-    exec_env->bind("$", processedInput);
+    // Put the input into the fresh execution environment as the root object
+    // "$". Not the wrapped input, as $$[1] is an item of the input itself.
+    exec_env->bind("$", anyInput);
 
     if (validateInput_) {
         Functions::validateInput(processedInput);
@@ -2763,7 +2830,9 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
         for (const auto& [key, value] : bindings->getBindings()) {
-            exec_env->bind(key, value);
+            std::any converted = value;
+            convertHostNumbers(converted);
+            exec_env->bind(key, converted);
         }
         // and the runtime bounds that go with the callbacks copied above, so
         // that an evaluation nested in this one (whose frames descend from
@@ -2783,7 +2852,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
         processedInput = sequence;
     }
 
-    exec_env->bind("$", processedInput);
+    exec_env->bind("$", anyInput);  // not the wrapped input
 
     if (validateInput_) {
         Functions::validateInput(processedInput);
@@ -2931,7 +3000,9 @@ static std::any regexClosure(std::shared_ptr<RegexState> state) {
     result["start"] = static_cast<long long>(match->position);
     result["end"] = static_cast<long long>(match->position + match->length);
     Utils::JList groups;
-    groups.push_back(match->text);
+    for (const auto& group : match->groups) {
+        groups.push_back(group ? std::any(*group) : std::any{});
+    }
     result["groups"] = std::any(groups);
     JFunction nextFn;
     nextFn.implementation = [state](const Utils::JList&, const std::any&, std::shared_ptr<Frame>) -> std::any {
@@ -2987,15 +3058,6 @@ std::any Jsonata::applyInner(const std::any& proc, const Utils::JList& args,
         if (proc.type() == typeid(JFunction)) {
             auto jfunc = std::any_cast<JFunction>(proc);
             if (jfunc.implementation) {
-                // handling special case: when calling a function with args =
-                // [undefined] Javascript will convert to undefined (without
-                // array) - Java lines 1739-1741
-                Utils::JList validatedArgs = args;
-                if (args.size() == 1 && !args[0].has_value()) {
-                    // validatedArgs = null; // In Java this sets to null, in
-                    // C++ we keep the empty vector
-                }
-
                 // Call the function - Java line 1743: result =
                 // ((JFunction)proc).call(input, (List)validatedArgs);
                 return jfunc.implementation(validatedArgs, input, environment);
@@ -3168,6 +3230,8 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                             [&](const std::any& a, const std::any& b) -> bool {
                         if (!a.has_value() && !b.has_value()) return true;
                         if (!a.has_value() || !b.has_value()) return false;
+                        if (Utils::isNullValue(a) && Utils::isNullValue(b))
+                            return true;
                         if (a.type() == typeid(std::string) &&
                             b.type() == typeid(std::string))
                             return std::any_cast<std::string>(a) ==

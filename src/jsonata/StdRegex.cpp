@@ -34,10 +34,49 @@ std::regex_constants::syntax_option_type toSyntaxOptions(RegexFlags flags) {
     return options;
 }
 
+// The pattern with each ^ (other than in [^...]) replaced by one that never
+// matches
+std::string withoutStartAnchors(const std::string& pattern) {
+    std::string result;
+    bool inClass = false;
+    for (size_t i = 0; i < pattern.size(); i++) {
+        const char c = pattern[i];
+        if (c == '^' && !inClass) {
+            result += "(?:(?=a)(?!a))";
+            continue;
+        }
+        result += c;
+        if (c == '\\' && i + 1 < pattern.size()) {
+            result += pattern[++i];  // the escaped character
+        } else if (inClass) {
+            // the ] of [:alpha:], [.a.] or [=a=] doesn't end the class
+            if (c == '[' && i + 1 < pattern.size() &&
+                std::string(":.=").find(pattern[i + 1]) != std::string::npos) {
+                const size_t end =
+                    pattern.find(std::string{pattern[i + 1], ']'}, i + 2);
+                if (end != std::string::npos) {
+                    result += pattern.substr(i + 1, end + 1 - i);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            inClass = c != ']';
+        } else {
+            inClass = c == '[';
+        }
+    }
+    return result;
+}
+
 }  // namespace
 
 StdRegex::StdRegex(const std::string& pattern, RegexFlags flags)
-    : regex_(classicRegex(pattern, toSyntaxOptions(flags))) {}
+    : regex_(classicRegex(pattern, toSyntaxOptions(flags))) {
+    const std::string resumePattern = withoutStartAnchors(pattern);
+    if (resumePattern != pattern) {
+        resumeRegex_ = classicRegex(resumePattern, toSyntaxOptions(flags));
+    }
+}
 
 RegexMatch StdRegex::toRegexMatch(const std::smatch& m) {
     RegexMatch result;
@@ -69,10 +108,16 @@ std::optional<RegexMatch> StdRegex::findFirst(const std::string& str, size_t pos
     // start of input (match_not_bol), so ^ and word-boundary constructs are
     // evaluated relative to the whole string, not to `pos` -- matching what
     // std::sregex_iterator does internally between successive matches.
-    auto flags = pos == 0 ? std::regex_constants::match_default
-                          : std::regex_constants::match_not_bol |
-                                std::regex_constants::match_prev_avail;
-    if (!std::regex_search(begin, str.cend(), m, regex_, flags)) {
+    auto flags = std::regex_constants::match_default;
+    if (pos > 0) {
+        flags |= std::regex_constants::match_not_bol |
+                 std::regex_constants::match_prev_avail;
+    }
+    // match_not_bol is ignored together with match_prev_avail, and then some
+    // standard libraries let ^ match at `pos`
+    const std::regex& regex =
+        pos > 0 && resumeRegex_ ? *resumeRegex_ : regex_;
+    if (!std::regex_search(begin, str.cend(), m, regex, flags)) {
         return std::nullopt;
     }
     RegexMatch result = toRegexMatch(m);
@@ -92,11 +137,16 @@ std::vector<RegexMatch> StdRegex::findAll(const std::string& str) const {
 
 std::vector<std::string> StdRegex::split(const std::string& str) const {
     std::vector<std::string> results;
-    std::sregex_token_iterator it(str.begin(), str.end(), regex_, -1);
-    std::sregex_token_iterator end;
-    for (; it != end; ++it) {
-        results.push_back(*it);
+    // Not std::sregex_token_iterator, which leaves out an empty last segment
+    size_t start = 0;
+    std::sregex_iterator end;
+    for (std::sregex_iterator it(str.begin(), str.end(), regex_); it != end;
+         ++it) {
+        const auto position = static_cast<size_t>(it->position());
+        results.push_back(str.substr(start, position - start));
+        start = position + static_cast<size_t>(it->length());
     }
+    results.push_back(str.substr(start));
     return results;
 }
 

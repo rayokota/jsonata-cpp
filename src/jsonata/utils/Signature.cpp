@@ -75,9 +75,9 @@ std::string Signature::getSymbol(const std::any &value) {
         return "s";
     }
 
-    // Treat explicit JSON null sentinel as missing for signature validation
+    // JSON null is a value, not a missing argument
     if (Utils::isNullValue(value)) {
-        return "m";
+        return "l";
     }
 
     // Check for numeric types
@@ -427,6 +427,14 @@ Utils::JList Signature::validate(const Utils::JList &args,
                                 if (single != 'a' && match != param.subtype) {
                                     arrayOK = false;
                                 } else if (single == 'a') {
+                                    // Arrays in the input are plain vectors
+                                    if (arg.type() ==
+                                        typeid(std::vector<std::any>)) {
+                                        arg = Utils::JList(
+                                            std::any_cast<
+                                                const std::vector<std::any> &>(
+                                                arg));
+                                    }
                                     // Java reference: lines 355-369 - handle
                                     // List (both vector and RangeList)
                                     try {
@@ -535,7 +543,9 @@ int64_t Signature::getNumberOfArgs() const {
 int64_t Signature::getMinNumberOfArgs() const {
     int64_t res = 0;
     for (const auto &p : params_) {
-        if (p.regex.find('?') == std::string::npos) {
+        // A parameter that defaults to the context isn't optional here: the
+        // arguments of a callback are supplied by position
+        if (p.context || p.regex.find('?') == std::string::npos) {
             res++;
         }
     }

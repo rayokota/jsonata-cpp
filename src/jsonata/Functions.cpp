@@ -455,6 +455,10 @@ static bool isDeepEqualForDistinct(const std::any& lhs, const std::any& rhs) {
         return false;
     }
 
+    if (Utils::isNullValue(lhs)) {
+        return true;
+    }
+
     try {
         // Compare basic types
         if (lhs.type() == typeid(std::string)) {
@@ -1206,9 +1210,9 @@ Functions::getFunctionRegistry() {
                      // Don't check !args[3].has_value() here - missing 4th
                      // argument is valid (optional)
 
-                     int64_t limit = (args.size() >= 4 && isNumber(args[3]))
-                                     ? Utils::toLong(args[3])
-                                     : -1;
+                     const int64_t limit = args.size() >= 4 && isNumber(args[3])
+                                               ? toMatchLimit(args[3], "D3011")
+                                               : -1;
                      auto result = replace(str, args[1], args[2], limit);
                      return result ? std::any(*result) : std::any();
                  },
@@ -1234,12 +1238,12 @@ Functions::getFunctionRegistry() {
                          // limit.intValue()<0) throw new JException("D3020",
                          // -1, str);
                          if (isNumber(args[2])) {
-                             limit = Utils::toLong(args[2]);
-
-                             // Check for negative limit
-                             if (limit < 0) {
-                                 throw JException("D3020", -1, "split");
-                             }
+                             // A string separator ignores a fraction, as in
+                             // jsonata-js
+                             const double value = Utils::toDouble(args[2]);
+                             limit = toMatchLimit(
+                                 isString(args[1]) ? std::floor(value) : value,
+                                 "D3020");
                          } else if (args[2].has_value()) {
                              // Third argument is provided but not a number -
                              // signature mismatch
@@ -1841,7 +1845,8 @@ std::optional<bool> Functions::toBoolean(const std::any& arg) {
         }
         // Check for numeric types
         else if (arg.type() == typeid(double)) {
-            result = std::any_cast<double>(arg) != 0.0;
+            const double number = std::any_cast<double>(arg);
+            result = number != 0.0 && !std::isnan(number);
         } else if (arg.type() == typeid(int64_t)) {
             result = std::any_cast<int64_t>(arg) != static_cast<int64_t>(0);
         } else if (arg.type() == typeid(uint64_t)) {
@@ -1924,7 +1929,8 @@ Utils::JList Functions::hofFuncArgs(const std::any& func, const std::any& arg1,
                                     const std::any& arg2,
                                     const std::any& arg3) {
     Utils::JList func_args;
-    func_args.push_back(arg1);  // The first arg (the value) is required
+    // The first arg (the value) is required
+    func_args.push_back(arg1);
 
     // The other two are optional - only supply them if the function can take
     // them
@@ -1964,7 +1970,24 @@ std::any Functions::funcApply(const std::any& func, const Utils::JList& args) {
                 if (jfunc.implementation) {
                     auto instance = Jsonata::getCurrentInstance();
                     auto env = instance ? instance->getEnvironment() : nullptr;
-                    return jfunc.implementation(args, std::any{}, env);
+                    if (!jfunc.signature) {
+                        return jfunc.implementation(args, std::any{}, env);
+                    }
+                    Utils::JList validatedArgs;
+                    try {
+                        // like jsonata-js, the context is null
+                        validatedArgs =
+                            jfunc.signature->validate(args, Utils::NULL_VALUE);
+                    } catch (const JException& ex) {
+                        // there is no call site that could name the function
+                        const auto& name = jfunc.signature->getFunctionName();
+                        if (ex.getExpected().has_value() || name.empty()) {
+                            throw;
+                        }
+                        throw JException(ex.getError(), ex.getLocation(),
+                                         ex.getCurrent(), name, ex.getExtra());
+                    }
+                    return jfunc.implementation(validatedArgs, std::any{}, env);
                 }
                 return std::any{};
             }
@@ -2772,12 +2795,26 @@ bool Functions::contains(const std::string& str, const std::any& token) {
     }
 }
 
+// The largest number of matches for a limit, which may have a fraction
+int64_t Functions::toMatchLimit(const std::any& limit,
+                                const std::string& negativeError) {
+    const double value = Utils::toDouble(limit);
+    if (value < 0) throw JException(negativeError, -1);
+    return static_cast<int64_t>(std::ceil(std::min(value, 1e15)));
+}
+
 std::optional<std::string> Functions::replace(const std::string& str,
                                               const std::any& pattern,
                                               const std::any& replacement,
                                               int64_t limit) {
     if (str.empty()) {
         return std::nullopt;
+    }
+
+    // -1 stands for no limit
+    if (limit < -1) {
+        throw JException("D3011", -1);  // Fourth argument of replace function
+                                        // must evaluate to a positive number
     }
 
     try {
@@ -2787,7 +2824,7 @@ std::optional<std::string> Functions::replace(const std::string& str,
             if (pattern.type() == typeid(std::shared_ptr<IRegex>)) {
                 auto regex = std::any_cast<std::shared_ptr<IRegex>>(pattern);
                 // Use thread-local instance (matching Java implementation)
-                return safeReplaceAllFn(str, regex, replacement);
+                return safeReplaceAllFn(str, regex, replacement, limit);
             }
             // For string patterns with function replacement, would need more
             // complex logic
@@ -2809,29 +2846,7 @@ std::optional<std::string> Functions::replace(const std::string& str,
         // Handle regex patterns
         if (pattern.type() == typeid(std::shared_ptr<IRegex>)) {
             auto regex = std::any_cast<std::shared_ptr<IRegex>>(pattern);
-
-            if (limit == -1) {
-                // No limit specified - replace all occurrences (Java default
-                // behavior)
-                return safeReplaceAll(str, regex, replaceStr);
-            }
-
-            // Java reference: check negative limit (but -1 is special case for
-            // unlimited)
-            if (limit < 0) {
-                throw JException("D3011",
-                                 -1);  // Fourth argument of replace function
-                                       // must evaluate to a positive number
-            }
-
-            // Java reference: exact logic - for (int i=0; i<limit; i++)
-            // When limit is 0, the loop never executes, so no replacements
-            // happen
-            std::string result = str;
-            for (int64_t i = 0; i < limit; i++) {
-                result = safeReplaceFirst(result, regex, replaceStr);
-            }
-            return result;
+            return safeReplaceAll(str, regex, replaceStr, limit);
         }
 
         // Handle string patterns
@@ -2849,56 +2864,81 @@ std::optional<std::string> Functions::replace(const std::string& str,
             searchStr = *patternStr;
         }
 
-        if (limit == -1) {
-            // No limit specified - replace all occurrences (Java default
-            // behavior) Java uses String.replace for this path (literal
-            // replacement)
-            std::string result = str;
-            size_t pos = 0;
-            while ((pos = result.find(searchStr, pos)) != std::string::npos) {
-                result.replace(pos, searchStr.length(), replaceStr);
-                pos += replaceStr.length();
-            }
-            return result;
+        // The replaced text is not searched again
+        std::string result;
+        size_t start = 0;
+        for (int64_t count = 0; count != limit; count++) {
+            const size_t pos = str.find(searchStr, start);
+            if (pos == std::string::npos) break;
+            result.append(str, start, pos - start);
+            result += replaceStr;
+            start = pos + searchStr.length();
         }
-
-        // Java reference: check negative limit (but -1 is special case for
-        // unlimited)
-        if (limit < 0) {
-            throw JException("D3011",
-                             -1);  // Fourth argument of replace function must
-                                   // evaluate to a positive number
-        }
-
-        // Java reference for limited replacements with a string pattern uses
-        // regex-based replaceFirst i.e., String.replaceFirst(String regex,
-        // String replacement) Compile the string pattern as a regex and apply
-        // safeReplaceFirst repeatedly
-        std::string result = str;
-        auto* jsonataInstance = Jsonata::getCurrentInstance();
-        RegexEngine engine =
-            jsonataInstance ? jsonataInstance->getRegexEngine() : defaultRegexEngine();
-        try {
-            auto regex = engine(searchStr, RegexFlags{});
-            for (int64_t i = 0; i < limit; i++) {
-                result = safeReplaceFirst(result, regex, replaceStr);
-            }
-            return result;
-        } catch (const std::exception&) {
-            // If pattern is not a valid regex, fall back to literal first-only
-            // replacements
-            for (int64_t i = 0; i < limit; i++) {
-                size_t pos = result.find(searchStr);
-                if (pos == std::string::npos) break;
-                result.replace(pos, searchStr.length(), replaceStr);
-            }
-            return result;
-        }
-
+        result.append(str, start);
         return result;
     } catch (const std::bad_any_cast&) {
         return str;
     }
+}
+
+// The value of a decimal number, as in JSON but with any leading zeros, or of a
+// hexadecimal, octal or binary number: 0x1F, 0o17 or 0b11
+static std::optional<double> parseNumber(const std::string& text) {
+    const auto digitsEnd = [&](size_t start) {
+        return std::min(text.find_first_not_of("0123456789", start),
+                        text.size());
+    };
+    double value = 0;
+    const char prefix = text.size() > 2 && text[0] == '0' ? text[1] : '\0';
+    const int radix = prefix == 'x' || prefix == 'X'   ? 16
+                      : prefix == 'o' || prefix == 'O' ? 8
+                      : prefix == 'b' || prefix == 'B' ? 2
+                                                       : 10;
+    if (radix != 10) {
+        const std::string digits = "0123456789abcdef";
+        const int digitBits = radix == 16 ? 4 : radix == 8 ? 3 : 1;
+        // The first 63 bits, to round only once. The last of them is also set
+        // if any of the `dropped` bits after them is.
+        uint64_t bits = 0;
+        int dropped = 0;
+        for (size_t i = 2; i < text.size(); i++) {
+            const char c = text[i];
+            const char lower = c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c;
+            const size_t digit = digits.find(lower);
+            if (digit >= static_cast<size_t>(radix)) return std::nullopt;
+            for (int shift = digitBits - 1; shift >= 0; shift--) {
+                const uint64_t bit = (digit >> shift) & 1;
+                if (bits >> 62) {
+                    bits |= bit;
+                    dropped++;
+                } else {
+                    bits = bits << 1 | bit;
+                }
+            }
+        }
+        value = std::ldexp(static_cast<double>(bits), dropped);
+    } else {
+        size_t start = !text.empty() && text[0] == '-' ? 1 : 0;
+        size_t end = digitsEnd(start);
+        if (end == start) return std::nullopt;
+        if (end < text.size() && text[end] == '.') {
+            start = end + 1;
+            end = digitsEnd(start);
+            if (end == start) return std::nullopt;
+        }
+        if (end < text.size() && (text[end] == 'e' || text[end] == 'E')) {
+            start = end + 1;
+            if (start < text.size() &&
+                (text[start] == '-' || text[start] == '+')) {
+                start++;
+            }
+            end = digitsEnd(start);
+            if (end == start) return std::nullopt;
+        }
+        if (end != text.size()) return std::nullopt;
+        value = classicStrtod(text.c_str(), nullptr);
+    }
+    return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
 }
 
 std::optional<double> Functions::number(const std::any& arg) {
@@ -2946,50 +2986,11 @@ std::optional<double> Functions::number(const std::any& arg) {
         else if (arg.type() == typeid(std::string)) {
             const auto& str = std::any_cast<std::string>(arg);
 
-            // Handle special prefixes like Java implementation
-            if (str.length() >= 2) {
-                if (str.substr(0, 2) == "0x" || str.substr(0, 2) == "0X") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 16));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-                if (str.substr(0, 2) == "0B" || str.substr(0, 2) == "0b") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 2));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-                if (str.substr(0, 2) == "0O" || str.substr(0, 2) == "0o") {
-                    try {
-                        return static_cast<double>(
-                            std::stoll(str.substr(2), nullptr, 8));
-                    } catch (const std::exception&) {
-                        throw JException("D3030", 0, str);
-                    }
-                }
-            }
-
-            try {
-                size_t processed = 0;
-                double result = classicStod(str, &processed);
-
-                // Check if the entire string was consumed (like Java
-                // Double.valueOf does)
-                if (processed != str.length()) {
-                    throw JException("D3030", 0, str);
-                }
-
-                return result;
-            } catch (const JException&) {
-                throw;  // Re-throw our D3030 error
-            } catch (const std::exception&) {
+            const auto value = parseNumber(str);
+            if (!value) {
                 throw JException("D3030", 0, str);
             }
+            return value;
         }
         return std::nullopt;
     } catch (const std::bad_any_cast&) {
@@ -3991,6 +3992,41 @@ std::optional<std::string> Functions::formatNumber(
     return result;
 }
 
+// Sorts the items with a function that says if its first argument goes after the
+// second. Otherwise they keep their order. This is not std::stable_sort, whose
+// behavior is undefined if the function is inconsistent.
+// The items are split and merged in the same order as in jsonata-js, so that the
+// result is the same even then.
+template <typename GoesAfter>
+static void mergeSort(std::vector<std::any>& items, const GoesAfter& goesAfter) {
+    if (items.size() <= 1) return;
+    const auto middle =
+        items.begin() + static_cast<std::ptrdiff_t>(items.size() / 2);
+    std::vector<std::any> left(std::make_move_iterator(items.begin()),
+                               std::make_move_iterator(middle));
+    std::vector<std::any> right(std::make_move_iterator(middle),
+                                std::make_move_iterator(items.end()));
+    mergeSort(left, goesAfter);
+    mergeSort(right, goesAfter);
+    size_t l = 0;
+    size_t r = 0;
+    for (auto& item : items) {
+        const bool takeRight =
+            l == left.size() ||
+            (r < right.size() && goesAfter(left[l], right[r]));
+        item = std::move(takeRight ? right[r++] : left[l++]);
+    }
+}
+
+// Whether JavaScript takes the value as true. Unlike for $boolean, arrays and
+// objects always are.
+static bool isTruthy(const std::any& value) {
+    if (isArray(value) || isObject(value)) return true;
+    if (Functions::isLambda(value) || Utils::isFunction(value)) return true;
+    if (value.type() == typeid(std::shared_ptr<IRegex>)) return true;
+    return Functions::toBoolean(value).value_or(false);
+}
+
 // Context-aware sort function with lambda comparator support
 std::any Functions::sortWithContext(const Utils::JList& args,
                                     const std::any& input,
@@ -4041,39 +4077,10 @@ std::any Functions::sortWithContext(const Utils::JList& args,
             return result;
         }
 
-        // Sort with lambda comparator using stable_sort - Java reference uses
-        // stable sort
-        std::stable_sort(
-            result.begin(), result.end(),
-            [&](const std::any& a, const std::any& b) {
-                try {
-                    // Java reference lines 1955-1961: funcApply(comparator,
-                    // Arrays.asList(o1, o2)) boolean swap = (boolean)
-                    // funcApply(comparator, Arrays.asList(o1, o2)); if (swap)
-                    // return 1; else return -1;
-                    Utils::JList compareArgs = {a, b};
-                    auto compareResult = instance->apply(
-                        comparator, compareArgs, input, environment);
-
-                    // Convert result to boolean for comparison
-                    // Java reference: if swap=true, return 1 (a > b), else
-                    // return -1 (a < b) In C++ std::sort: return true if a < b
-                    // So we need to invert: if lambda returns true (swap), then
-                    // a > b, so return false
-                    auto boolResult = toBoolean(compareResult);
-                    if (boolResult.has_value()) {
-                        return !boolResult.value();  // Invert the result to
-                                                     // match Java logic
-                    }
-
-                    // Fallback to default comparison if lambda returns
-                    // undefined
-                    return defaultComparator(a, b);
-                } catch (...) {
-                    // Fallback to default comparison on error
-                    return defaultComparator(a, b);
-                }
-            });
+        mergeSort(result, [&](const std::any& a, const std::any& b) {
+            return isTruthy(
+                instance->apply(comparator, {a, b}, input, environment));
+        });
     } else {
         // Natural ordering for homogeneous arrays - same logic as basic sort
         // function
@@ -5192,8 +5199,7 @@ std::string Functions::safeReplacement(const std::string& replacement) {
 std::string Functions::expandReplacement(const std::string& repl,
                                          const RegexMatch& match) {
     // Manual implementation to match Java semantics for $-expansion and
-    // handling of ambiguous group references like $18 and $123. Shared by
-    // safeReplaceAll and safeReplaceFirst.
+    // handling of ambiguous group references like $18 and $123.
     std::string out;
     out.reserve(repl.size());
     // max capturing group index (exclude 0, the full match)
@@ -5277,7 +5283,8 @@ std::string Functions::expandReplacement(const std::string& repl,
 
 std::string Functions::safeReplaceAll(const std::string& str,
                                       const std::shared_ptr<IRegex>& pattern,
-                                      const std::string& replacement) {
+                                      const std::string& replacement,
+                                      int64_t limit) {
     std::string result;
     result.reserve(str.size());
     std::string prepared = safeReplacement(replacement);
@@ -5286,7 +5293,9 @@ std::string Functions::safeReplaceAll(const std::string& str,
     // all of them up front with findAll -- avoids holding every match in
     // memory simultaneously for inputs with many matches.
     size_t lastEnd = 0;
-    while (auto m = pattern->findFirst(str, lastEnd)) {
+    for (int64_t count = 0; count != limit; count++) {
+        const auto m = pattern->findFirst(str, lastEnd);
+        if (!m) break;
         // Guard against zero-length matches to avoid infinite loops
         if (m->length == 0) {
             // Append the remainder and stop (aligns with override behavior)
@@ -5305,31 +5314,9 @@ std::string Functions::safeReplaceAll(const std::string& str,
     return result;
 }
 
-std::string Functions::safeReplaceFirst(const std::string& str,
-                                        const std::shared_ptr<IRegex>& pattern,
-                                        const std::string& replacement) {
-    auto m = pattern->findFirst(str);
-    if (!m) {
-        return str;
-    }
-
-    // Guard against zero-length match
-    if (m->length == 0) {
-        return str;
-    }
-
-    std::string prepared = safeReplacement(replacement);
-    std::string res;
-    res.reserve(str.size());
-    res.append(str.substr(0, m->position));
-    res += expandReplacement(prepared, *m);
-    res.append(str.substr(m->position + m->length));
-    return res;
-}
-
 std::string Functions::safeReplaceAllFn(const std::string& str,
                                         const std::shared_ptr<IRegex>& pattern,
-                                        const std::any& func) {
+                                        const std::any& func, int64_t limit) {
     // Following Java implementation: Functions.java lines 844-859
     // Stream matches one at a time via findFirst rather than materializing
     // all of them up front with findAll.
@@ -5337,7 +5324,9 @@ std::string Functions::safeReplaceAllFn(const std::string& str,
     size_t searchPos = 0;
     std::string finalResult;
 
-    while (auto matchOpt = pattern->findFirst(str, searchPos)) {
+    for (int64_t count = 0; count != limit; count++) {
+        const auto matchOpt = pattern->findFirst(str, searchPos);
+        if (!matchOpt) break;
         const RegexMatch& match = *matchOpt;
         // Advance the search position past zero-length matches (matching
         // IRegex::findAll's own behavior) so we don't loop forever

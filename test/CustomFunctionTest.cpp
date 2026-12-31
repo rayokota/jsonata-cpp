@@ -247,6 +247,21 @@ void expectNumberArguments(const std::string& type) {
 
 }  // namespace
 
+TEST_F(CustomFunctionTest, nanIsFalse) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$sort([1,2], function($l, $r) { $nan() })", "[1,2]"},
+        {"$boolean($nan())", "false"},
+        {"$not($nan())", "true"},
+        {"$nan() ? 1 : 2", "2"},
+        {"$filter([1,2], function($v) { $nan() })", "null"}};
+    for (const auto& [text, expected] : cases) {
+        Jsonata expression(text);
+        expression.registerFunction<double>(
+            "nan", []() { return std::numeric_limits<double>::quiet_NaN(); });
+        EXPECT_EQ(expression.evaluate(nullptr).dump(), expected) << text;
+    }
+}
+
 TEST_F(CustomFunctionTest, typedNumberParameters) {
     expectNumberArguments<short>("short");
     expectNumberArguments<unsigned short>("unsigned short");

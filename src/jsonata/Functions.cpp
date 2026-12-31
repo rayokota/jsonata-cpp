@@ -1845,7 +1845,8 @@ std::optional<bool> Functions::toBoolean(const std::any& arg) {
         }
         // Check for numeric types
         else if (arg.type() == typeid(double)) {
-            result = std::any_cast<double>(arg) != 0.0;
+            const double number = std::any_cast<double>(arg);
+            result = number != 0.0 && !std::isnan(number);
         } else if (arg.type() == typeid(int64_t)) {
             result = std::any_cast<int64_t>(arg) != static_cast<int64_t>(0);
         } else if (arg.type() == typeid(uint64_t)) {

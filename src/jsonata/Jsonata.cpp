@@ -2486,6 +2486,10 @@ static std::any nullToValue(std::any value) {
     return nlohmann::json();
 }
 
+void detail::throwArgumentError(size_t index, const std::string& name) {
+    throw JException("T0410", -1, std::to_string(index + 1), name);
+}
+
 template <typename From, typename To>
 static bool convertType(std::any& value) {
     const From* number = std::any_cast<From>(&value);

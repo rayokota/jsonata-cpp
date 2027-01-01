@@ -103,6 +103,12 @@ std::any Frame::lookupWithIds(const std::string& name) const {
     return std::any{};  // null
 }
 
+nlohmann::ordered_map<std::string, std::any> Frame::getBindings() const {
+    auto bindings = bindings_;
+    for (auto& binding : bindings) Utils::removeObjectIds(binding.second);
+    return bindings;
+}
+
 void Frame::clearBindings() { bindings_.clear(); }
 
 namespace {
@@ -263,6 +269,30 @@ void collectObjects(const std::any& value,
     }
 }
 
+// Gives the objects in a value the ids of those in an equal value, and changes
+// nothing else, e.g. the order of the properties
+void copyObjectIds(std::any& value, const std::any& source) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const auto* sourceObject = std::any_cast<Object>(&source);
+        if (!sourceObject || !Utils::objectId(*sourceObject)) return;
+        Object result;
+        result.reserve(object->size() + 1);
+        result.push_back(sourceObject->front());
+        for (auto& entry : *object) {
+            auto it = sourceObject->find(entry.first);
+            if (it != sourceObject->end()) copyObjectIds(entry.second, it->second);
+            result.emplace_back(entry.first, std::move(entry.second));
+        }
+        value = std::move(result);
+    } else if (auto* items = arrayItems(value)) {
+        const auto* sourceItems = arrayItems(source);
+        if (!sourceItems) return;
+        for (size_t i = 0; i < items->size() && i < sourceItems->size(); i++) {
+            copyObjectIds((*items)[i], (*sourceItems)[i]);
+        }
+    }
+}
+
 // A registered function gets and returns objects without ids. Those in its
 // result that are equal to objects in its arguments are taken to be these.
 void restoreObjectIds(std::any& value, std::vector<ObjectInArguments>& objects) {
@@ -279,7 +309,7 @@ void restoreObjectIds(std::any& value, std::vector<ObjectInArguments>& objects) 
         }
         if (match) {
             match->returned = true;
-            value = *match->value;
+            copyObjectIds(value, *match->value);
         } else {
             for (auto& entry : *object) restoreObjectIds(entry.second, objects);
         }
@@ -356,6 +386,8 @@ class EvaluationScope {
         Jsonata::tls_environment_ = std::move(previousEnvironment_);
         registry_.releaseAll();
         currentFrameRegistry = previousRegistry_;
+        // The result was converted to JSON, and the variables are gone
+        Utils::setObjectIdsUsed(previousObjectIdsUsed_);
     }
 
     EvaluationScope(const EvaluationScope&) = delete;
@@ -366,6 +398,7 @@ class EvaluationScope {
     FrameRegistry* previousRegistry_;
     std::any previousInput_;
     std::shared_ptr<Frame> previousEnvironment_;
+    bool previousObjectIdsUsed_ = Utils::objectIdsUsed();
     SequenceScope sequenceScope_;
 };
 
@@ -2888,7 +2921,7 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
     // concurrent mutations of the shared environment.
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
-        for (const auto& [key, value] : bindings->getBindings()) {
+        for (const auto& [key, value] : bindings->bindings_) {
             std::any converted = value;
             convertHostNumbers(converted);
             exec_env->bind(key, converted);
@@ -2974,7 +3007,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
 
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
-        for (const auto& [key, value] : bindings->getBindings()) {
+        for (const auto& [key, value] : bindings->bindings_) {
             std::any converted = value;
             convertHostNumbers(converted);
             exec_env->bind(key, converted);
@@ -3377,6 +3410,46 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                 // another one. In jsonata-js that is the same object, so all
                 // copies of it are changed.
                 bool copied = false;
+                // Variables that the pattern has set to objects of the result
+                std::vector<std::string> variables;
+                if (environment) {
+                    for (auto& binding : environment->bindings_) {
+                        if (hasObjectIds(binding.second)) {
+                            variables.push_back(binding.first);
+                        }
+                    }
+                }
+                // Calls a function with the object in the result that has an
+                // id, if it is still there
+                auto withObject =
+                    [&](uint64_t id,
+                        const std::function<void(Object&)>& function) {
+                        if (copied) {
+                            forEachObject(result, id, function);
+                        } else if (auto* object = findObject(result, id)) {
+                            function(*object);
+                        }
+                    };
+                // Replaces the objects of the result in a value, which can be
+                // from before they were changed, e.g. in a function that the
+                // pattern has defined
+                std::function<void(std::any&)> refresh = [&](std::any& value) {
+                    if (auto* object = std::any_cast<Object>(&value)) {
+                        const Object* current = nullptr;
+                        if (const auto* objectId = Utils::objectId(*object)) {
+                            withObject(objectId->id, [&](Object& found) {
+                                current = &found;
+                            });
+                        }
+                        if (current) {
+                            value = *current;
+                        } else {
+                            for (auto& entry : *object) refresh(entry.second);
+                        }
+                    } else if (auto* items = arrayItems(value)) {
+                        for (auto& item : *items) refresh(item);
+                    }
+                };
                 for (std::any match : matches) {
                     uint64_t id = 0;
                     if (const auto* object = std::any_cast<Object>(&match)) {
@@ -3384,30 +3457,20 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                             id = objectId->id;
                         }
                     }
-                    // Calls a function with the object in the result, if it is
-                    // still there
-                    auto withObject =
-                        [&](const std::function<void(Object&)>& function) {
-                            if (copied) {
-                                forEachObject(result, id, function);
-                            } else if (auto* object = findObject(result, id)) {
-                                function(*object);
-                            }
-                        };
-                    // Also changes the match, which is the context of the update
-                    // and delete clauses
+                    // Changes the object in the result, and in what the update
+                    // and delete clauses can refer to
                     auto change =
                         [&](const std::function<void(Object&)>& function) {
                             if (id == 0) return;
-                            withObject(function);
+                            withObject(id, function);
                             forEachObject(match, id, function);
+                            for (const auto& variable : variables) {
+                                forEachObject(environment->bindings_.at(variable),
+                                              id, function);
+                            }
                         };
                     // An earlier match can have changed the object
-                    if (id != 0) {
-                        const Object* current = nullptr;
-                        withObject([&](Object& object) { current = &object; });
-                        if (current) match = *current;
-                    }
+                    if (id != 0) refresh(match);
 
                     auto updateValue =
                         instance->evaluateInternal(update, match, environment);
@@ -3418,13 +3481,18 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                             throw JException("T2011", update->position,
                                              updateValue);
                         }
+                        const bool reuses = hasObjectIds(updateValue);
+                        if (reuses) {
+                            refresh(updateValue);
+                            properties = std::any_cast<Object>(&updateValue);
+                        }
                         change([&](Object& object) {
                             for (const auto& [key, value] : *properties) {
                                 if (Utils::isObjectId(value)) continue;
                                 object[key] = value;
                             }
                         });
-                        copied = copied || hasObjectIds(updateValue);
+                        copied = copied || reuses;
                     }
 
                     if (!delete_expr) continue;
@@ -3445,7 +3513,12 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                     }
                     change([&](Object& object) {
                         for (const auto& key : keys) {
-                            object.erase(std::any_cast<const std::string&>(key));
+                            auto it = object.find(
+                                std::any_cast<const std::string&>(key));
+                            if (it != object.end() &&
+                                !Utils::isObjectId(it->second)) {
+                                object.erase(it);
+                            }
                         }
                     });
                 }

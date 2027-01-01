@@ -3,6 +3,7 @@
 #include <jsonata/Jsonata.h>
 
 #include <cfenv>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <tuple>
@@ -122,6 +123,17 @@ TEST_F(JsonInputTest, formatBaseIgnoresTheRoundingMode) {
     const auto result = Functions::formatBase(5, 2.5);
     std::fesetround(mode);
     EXPECT_EQ(result, "101");
+}
+
+TEST_F(JsonInputTest, distinctComparesAllIntegerTypesExactly) {
+    const auto count = [](const Utils::JList& values) {
+        return Utils::arrayify(Functions::distinct(values)).size();
+    };
+    EXPECT_EQ(count({9007199254740992LL, 9007199254740993LL}), 2u);
+    EXPECT_EQ(count({9007199254740992ULL, 9007199254740993ULL}), 2u);
+    EXPECT_EQ(count({int64_t{9007199254740992}, uint64_t{9007199254740993}}), 2u);
+    EXPECT_EQ(count({int64_t{-1}, std::numeric_limits<uint64_t>::max()}), 2u);
+    EXPECT_EQ(count({1L, 1LL, 1, 1u, uint64_t{1}, 1.0}), 1u);
 }
 
 TEST_F(JsonInputTest, distinctComparesValues) {

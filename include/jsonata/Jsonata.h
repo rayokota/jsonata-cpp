@@ -129,10 +129,8 @@ class Frame {
         sharedTimebox_ = other.getTimebox();
     }
 
-    // Bindings access
-    const nlohmann::ordered_map<std::string, std::any>& getBindings() const {
-        return bindings_;
-    }
+    // A copy of the variables of this frame
+    nlohmann::ordered_map<std::string, std::any> getBindings() const;
 };
 
 /**

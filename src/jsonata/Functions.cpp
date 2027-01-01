@@ -437,6 +437,33 @@ std::any Functions::sort(const Utils::JList& args) {
     return result;
 }
 
+namespace {
+
+// An integer of any type: whether it is negative, and its bits
+using Integer = std::pair<bool, uint64_t>;
+
+template <typename T>
+bool readInteger(const std::any& value, std::optional<Integer>& result) {
+    const auto* number = std::any_cast<T>(&value);
+    if (!number) return false;
+    result = Integer(*number < T(0), static_cast<uint64_t>(*number));
+    return true;
+}
+
+std::optional<Integer> toInteger(const std::any& value) {
+    std::optional<Integer> result;
+    readInteger<int64_t>(value, result) || readInteger<uint64_t>(value, result) ||
+        readInteger<int>(value, result) ||
+        readInteger<unsigned int>(value, result) ||
+        readInteger<long>(value, result) ||
+        readInteger<unsigned long>(value, result) ||
+        readInteger<long long>(value, result) ||
+        readInteger<unsigned long long>(value, result);
+    return result;
+}
+
+}  // namespace
+
 // Like isDeepEqual in jsonata-js: numbers are equal if their values are, and
 // arrays and objects if their contents are
 bool Functions::isDeepEqual(const std::any& lhs, const std::any& rhs) {
@@ -445,15 +472,10 @@ bool Functions::isDeepEqual(const std::any& lhs, const std::any& rhs) {
     }
 
     if (Utils::isNumeric(lhs) && Utils::isNumeric(rhs)) {
-        // Integers of the same type are not converted, so that large ones are
-        // compared exactly
-        if (lhs.type() == rhs.type()) {
-            if (const auto* left = std::any_cast<int64_t>(&lhs)) {
-                return *left == *std::any_cast<int64_t>(&rhs);
-            }
-            if (const auto* left = std::any_cast<uint64_t>(&lhs)) {
-                return *left == *std::any_cast<uint64_t>(&rhs);
-            }
+        // Two integers are not converted, so that large ones are compared
+        // exactly
+        if (const auto left = toInteger(lhs)) {
+            if (const auto right = toInteger(rhs)) return *left == *right;
         }
         return Utils::toDouble(lhs) == Utils::toDouble(rhs);
     }
@@ -4201,7 +4223,7 @@ std::any Functions::lookup(const std::any& input, const std::string& key) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(input);
             auto it = map.find(key);
-            if (it != map.end()) {
+            if (it != map.end() && !Utils::isObjectId(it->second)) {
                 auto result = it->second;
                 // Java: Detect the case where the value is null
                 if (!result.has_value()) {

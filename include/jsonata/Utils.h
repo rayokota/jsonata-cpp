@@ -314,9 +314,10 @@ class Utils {
         removeObjectIds(value);
         return value;
     }
-    // Whether any object on this thread was given an id. Without transforms,
-    // values don't have to be searched for ids.
+    // Whether values on this thread can have objects with ids. Without
+    // transforms, they don't have to be searched for them.
     static bool objectIdsUsed();
+    static void setObjectIdsUsed(bool used);
 
     // Special values
     static const std::any NONE;

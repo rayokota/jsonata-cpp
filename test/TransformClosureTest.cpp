@@ -140,6 +140,25 @@ TEST(TransformTest, updateReusesObjects) {
               R"({"x":{"p":1,"q":1},"z":{"p":1,"q":1},"q":1})");
     EXPECT_EQ(eval("$ ~> |[$, x]|{'z': x}, 'p'|", input).dump(),
               R"({"x":{},"z":{}})");
+    // A variable or function that the pattern has set has the current object
+    EXPECT_EQ(
+        eval("$ ~> |$v := [x, $]|$exists(p) ? {'p': 2} : {'y': $v[0]}|", input)
+            .dump(),
+        R"({"x":{"p":2},"y":{"p":2}})");
+    EXPECT_EQ(
+        eval("$ ~> |$v := [x, $]|$exists(p) ? {'p': 2} : {'y': $v[0].p}|", input)
+            .dump(),
+        R"({"x":{"p":2},"y":2})");
+    EXPECT_EQ(
+        eval("$ ~> |[$f := function() { x }, x, $]"
+             "[$type($) = 'object']|$exists(p) ? {'p': 2} : {'y': $f()}|",
+             input)
+            .dump(),
+        R"({"x":{"p":2},"y":{"p":2}})");
+    // Also if the update sets other variables
+    EXPECT_EQ(eval("$ ~> |$v := [x, x, $]|$w := {'p': $v[0].p + 1}|", input)
+                  .dump(),
+              R"({"x":{"p":3},"p":4})");
     // The update is the object itself
     EXPECT_EQ(eval("$ ~> |[$, x]|$$.x ? x|", input).dump(),
               R"({"x":{"p":1},"p":1})");
@@ -163,6 +182,19 @@ TEST(TransformTest, functionDefinedInPattern) {
                   .evaluate(nlohmann::json::parse(R"({"y": {"p": 1}})"))
                   .dump(),
               R"({"p":1})");
+}
+
+// The entry with the id can't be looked up or deleted by its key
+TEST(TransformTest, keyOfTheId) {
+    const auto input = ordered_json::parse(R"({"y": {"p": 1}})");
+    // The functions of jsonata-js don't decode this
+    EXPECT_EQ(eval("$ ~> |$exists($lookup($, $decodeUrl('%FFid'))) ? y"
+                   "|{'q': 1}|",
+                   input),
+              input);
+    EXPECT_EQ(eval("$ ~> |[y, y]|{'p': p + 1}, $decodeUrl('%FFid')|", input)
+                  .dump(),
+              R"({"y":{"p":3}})");
 }
 
 // The ids are not stored under a key that the data can have
@@ -196,6 +228,35 @@ TEST(TransformTest, registeredFunctionReturnsEqualObjects) {
         R"({"z":[{"p":1,"q":1},{"p":1,"q":1}]})");
 }
 
+// What a registered function returns is not changed
+TEST(TransformTest, registeredFunctionReturnsOtherOrder) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    Jsonata expression(
+        "$ ~> |($r := $reverse_(x); $string($r) = '{\"b\":{\"c\":2},\"a\":1}'"
+        " ? [$r, $r.b])|{'q': 1}|");
+    expression.registerFunction("reverse_", [](const Utils::JList& args) {
+        const auto object = std::any_cast<Object>(args[0]);
+        Object result;
+        result["b"] = object.at("b");
+        result["a"] = object.at("a");
+        return std::any(result);
+    });
+    EXPECT_EQ(
+        expression
+            .evaluate(ordered_json::parse(R"({"x": {"a": 1, "b": {"c": 2}}})"))
+            .dump(),
+        R"({"x":{"a":1,"b":{"c":2,"q":1},"q":1}})");
+}
+
+// Values are searched for ids only in an evaluation with a transform
+TEST(TransformTest, idsAreForgotten) {
+    EXPECT_FALSE(Utils::objectIdsUsed());
+    eval("$ ~> |$|{'q': 1}|", ordered_json::object());
+    EXPECT_FALSE(Utils::objectIdsUsed());
+    EXPECT_THROW(eval("$ ~> |$|1|", ordered_json::object()), JException);
+    EXPECT_FALSE(Utils::objectIdsUsed());
+}
+
 // A registered function sees plain objects in the variables, the input and
 // errors
 TEST(TransformTest, registeredFunctionReadsVariable) {
@@ -208,6 +269,8 @@ TEST(TransformTest, registeredFunctionReadsVariable) {
                                std::shared_ptr<Frame> environment) -> std::any {
         sizes.push_back(
             std::any_cast<Object>(environment->lookup("v")).size());
+        sizes.push_back(
+            std::any_cast<Object>(environment->getBindings().at("v")).size());
         sizes.push_back(std::any_cast<Object>(input).size());
         return 1;
     };
@@ -215,7 +278,7 @@ TEST(TransformTest, registeredFunctionReadsVariable) {
     EXPECT_EQ(
         expression.evaluate(ordered_json::parse(R"({"y": {"p": 1}})")).dump(),
         R"({"y":{"p":1,"q":1}})");
-    EXPECT_EQ(sizes, (std::vector<size_t>{1, 1, 1, 1}));
+    EXPECT_EQ(sizes, (std::vector<size_t>(6, 1)));
 
     try {
         eval("$ ~> |y|[$]|", ordered_json::parse(R"({"y": {"p": 1}})"));

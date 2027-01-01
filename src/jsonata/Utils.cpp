@@ -435,13 +435,17 @@ static std::vector<std::any>* arrayItems(std::any& value) {
 // The last id that was given to an object. Ids are not reused, so that an object
 // of one transform isn't found in another.
 static thread_local uint64_t lastId = 0;
+static thread_local bool idsUsed = false;
 
-bool Utils::objectIdsUsed() { return lastId > 0; }
+bool Utils::objectIdsUsed() { return idsUsed; }
+
+void Utils::setObjectIdsUsed(bool used) { idsUsed = used; }
 
 void Utils::addObjectIds(std::any& value) {
     using Object = nlohmann::ordered_map<std::string, std::any>;
     if (auto* object = std::any_cast<Object>(&value)) {
         const uint64_t id = ++lastId;
+        idsUsed = true;
         Object result;
         result.reserve(object->size() + 1);
         // The key is not valid UTF-8, so it can't be one of the data

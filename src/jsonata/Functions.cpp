@@ -798,7 +798,7 @@ std::optional<std::string> Functions::formatBase(double value, double base) {
 
     // The radix is rounded like the value. It is checked as a double, which also
     // works if it is too large for an integer.
-    base = std::nearbyint(base);
+    base = *round(base, 0);
     if (!(base >= 2 && base <= 36)) {
         if (std::abs(base) < 0x1p63) {
             throw JException("D3100", 0, static_cast<int64_t>(base));

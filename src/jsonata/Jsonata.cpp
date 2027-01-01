@@ -89,18 +89,18 @@ void Frame::bind(const std::string& name, const std::any& value) {
 }
 
 std::any Frame::lookup(const std::string& name) const {
+    return Utils::withoutObjectIds(lookupWithIds(name));
+}
+
+std::any Frame::lookupWithIds(const std::string& name) const {
     auto it = bindings_.find(name);
     if (it != bindings_.end()) {
         return it->second;
     }
     if (parent_) {
-        return parent_->lookup(name);
+        return parent_->lookupWithIds(name);
     }
     return std::any{};  // null
-}
-
-void Frame::removeObjectIds() {
-    for (auto& binding : bindings_) Utils::removeObjectIds(binding.second);
 }
 
 void Frame::clearBindings() { bindings_.clear(); }
@@ -176,10 +176,8 @@ std::any callName(const std::shared_ptr<Parser::Symbol>& expr) {
 // function called back into JSONata (see Jsonata::applyNativeFunction)
 thread_local uint64_t applyCount = 0;
 
-// The number of transform patterns that are being evaluated, and the number of
-// calls of registered functions meanwhile. Those get objects without ids.
+// The number of transform patterns that are being evaluated
 thread_local int patternDepth = 0;
-thread_local uint64_t patternHostCalls = 0;
 
 class PatternScope {
   public:
@@ -191,23 +189,103 @@ class PatternScope {
 
 using Object = nlohmann::ordered_map<std::string, std::any>;
 
-// The first object in a value that equals another one, or nullptr
-Object* findEqualObject(std::any& value, const std::any& target) {
-    std::vector<std::any>* items = std::any_cast<std::vector<std::any>>(&value);
-    if (auto* object = std::any_cast<Object>(&value)) {
-        if (Functions::isDeepEqual(value, target)) return object;
-        for (auto& entry : *object) {
-            if (auto* found = findEqualObject(entry.second, target)) return found;
-        }
-    } else if (auto* list = std::any_cast<Utils::JList>(&value)) {
-        if (!list->isRange()) items = list;
+// The items of an array, or nullptr. A range has only numbers, and is left out.
+const std::vector<std::any>* arrayItems(const std::any& value) {
+    if (const auto* list = std::any_cast<Utils::JList>(&value)) {
+        return list->isRange() ? nullptr : list;
     }
-    if (items) {
+    return std::any_cast<std::vector<std::any>>(&value);
+}
+
+std::vector<std::any>* arrayItems(std::any& value) {
+    return const_cast<std::vector<std::any>*>(
+        arrayItems(static_cast<const std::any&>(value)));
+}
+
+// Calls a function with each object in a value that has an id. Objects in it
+// come before it, so that the function can add objects to it.
+void forEachObject(std::any& value, uint64_t id,
+                   const std::function<void(Object&)>& function) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        for (auto& entry : *object) forEachObject(entry.second, id, function);
+        const auto* objectId = Utils::objectId(*object);
+        if (objectId && objectId->id == id) function(*object);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) forEachObject(item, id, function);
+    }
+}
+
+// The object with an id in a value with ids that hasn't been changed otherwise
+// than by adding values without ids, or nullptr
+Object* findObject(std::any& value, uint64_t id) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const auto* range = Utils::objectId(*object);
+        if (!range || id < range->id || id > range->last) return nullptr;
+        if (id == range->id) return object;
+        for (auto& entry : *object) {
+            if (auto* found = findObject(entry.second, id)) return found;
+        }
+    } else if (auto* items = arrayItems(value)) {
         for (auto& item : *items) {
-            if (auto* found = findEqualObject(item, target)) return found;
+            if (auto* found = findObject(item, id)) return found;
         }
     }
     return nullptr;
+}
+
+bool hasObjectIds(const std::any& value) {
+    if (const auto* object = std::any_cast<Object>(&value)) {
+        if (Utils::objectId(*object)) return true;
+        for (const auto& entry : *object) {
+            if (hasObjectIds(entry.second)) return true;
+        }
+    } else if (const auto* items = arrayItems(value)) {
+        for (const auto& item : *items) {
+            if (hasObjectIds(item)) return true;
+        }
+    }
+    return false;
+}
+
+// An object with an id in the arguments of a registered function
+struct ObjectInArguments {
+    const std::any* value;
+    bool returned = false;
+};
+
+void collectObjects(const std::any& value,
+                    std::vector<ObjectInArguments>& objects) {
+    if (const auto* object = std::any_cast<Object>(&value)) {
+        if (Utils::objectId(*object)) objects.push_back({&value});
+        for (const auto& entry : *object) collectObjects(entry.second, objects);
+    } else if (const auto* items = arrayItems(value)) {
+        for (const auto& item : *items) collectObjects(item, objects);
+    }
+}
+
+// A registered function gets and returns objects without ids. Those in its
+// result that are equal to objects in its arguments are taken to be these.
+void restoreObjectIds(std::any& value, std::vector<ObjectInArguments>& objects) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        ObjectInArguments* match = nullptr;
+        for (auto& candidate : objects) {
+            if ((match && candidate.returned) ||
+                !Functions::isDeepEqual(*candidate.value, value)) {
+                continue;
+            }
+            match = &candidate;
+            // Equal objects are returned in their order
+            if (!candidate.returned) break;
+        }
+        if (match) {
+            match->returned = true;
+            value = *match->value;
+        } else {
+            for (auto& entry : *object) restoreObjectIds(entry.second, objects);
+        }
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) restoreObjectIds(item, objects);
+    }
 }
 
 // Whether an evaluation on this thread has applied its max sequence length
@@ -380,7 +458,8 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         // than whichever instance was constructed last on this thread (which
         // may since have been destroyed), and restores the previous one after
         CurrentInstanceScope instanceScope(this);
-        return getPerThreadInstance()->_evaluate(expr, input, environment);
+        return Utils::withoutObjectIds(
+            getPerThreadInstance()->_evaluate(expr, input, environment));
     }
     // A nested call (e.g. from a native function) is an evaluation of its own:
     // it starts its runtime bounds afresh and restores those of the enclosing
@@ -389,7 +468,8 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
     // evaluateInternal() instead.
     Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
                                             : nullptr);
-    return getPerThreadInstance()->_evaluate(expr, input, environment);
+    return Utils::withoutObjectIds(
+        getPerThreadInstance()->_evaluate(expr, input, environment));
 }
 
 std::any Jsonata::evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
@@ -419,11 +499,11 @@ std::any Jsonata::_evaluate(std::shared_ptr<Parser::Symbol> expr,
     tls_environment_ = environment;
 
     // Entry callback
-    auto entryCallback = environment->lookup("__evaluate_entry");
+    auto entryCallback = environment->lookupWithIds("__evaluate_entry");
     if (entryCallback.has_value()) {
         try {
             auto callback = std::any_cast<EntryCallback>(entryCallback);
-            callback(expr, input, environment);
+            callback(expr, Utils::withoutObjectIds(input), environment);
         } catch (const std::bad_any_cast&) {
             // Ignore invalid callback
         }
@@ -501,11 +581,12 @@ std::any Jsonata::_evaluate(std::shared_ptr<Parser::Symbol> expr,
     }
 
     // Exit callback
-    auto exitCallback = environment->lookup("__evaluate_exit");
+    auto exitCallback = environment->lookupWithIds("__evaluate_exit");
     if (exitCallback.has_value()) {
         try {
             auto callback = std::any_cast<ExitCallback>(exitCallback);
-            callback(expr, input, environment, result);
+            callback(expr, Utils::withoutObjectIds(input), environment,
+                     Utils::withoutObjectIds(result));
         } catch (const std::bad_any_cast&) {
             // Ignore invalid callback
         }
@@ -609,7 +690,7 @@ std::any Jsonata::evaluateVariable(std::shared_ptr<Parser::Symbol> expr,
             return input;
         } else {
             // Java reference: lookup variable name in environment (line 1293)
-            return environment->lookup(varName);
+            return environment->lookupWithIds(varName);
         }
     } catch (const std::bad_any_cast&) {
         return std::any{};
@@ -2112,7 +2193,7 @@ std::any Jsonata::evaluateParent(std::shared_ptr<Parser::Symbol> expr,
             auto slotSymbol =
                 std::any_cast<std::shared_ptr<Parser::Symbol>>(expr->slot);
             if (slotSymbol && !slotSymbol->label.empty()) {
-                auto result = environment->lookup(slotSymbol->label);
+                auto result = environment->lookupWithIds(slotSymbol->label);
                 if (result.has_value()) {
                     return result;
                 }
@@ -2379,7 +2460,9 @@ static std::any nullToValue(std::any value) {
         const auto& map =
             std::any_cast<const nlohmann::ordered_map<std::string, std::any>&>(
                 value);
-        for (const auto& [k, v] : map) obj[k] = anyToOrderedJson(v);
+        for (const auto& [k, v] : map) {
+            if (!Utils::isObjectId(v)) obj[k] = anyToOrderedJson(v);
+        }
         return obj;
     }
     if (type == typeid(std::shared_ptr<Parser::Symbol>)) {
@@ -2474,7 +2557,9 @@ static std::any nullToValue(std::any value) {
         const auto& map =
             std::any_cast<const nlohmann::ordered_map<std::string, std::any>&>(
                 value);
-        for (const auto& [k, v] : map) obj[k] = anyToJson(v);
+        for (const auto& [k, v] : map) {
+            if (!Utils::isObjectId(v)) obj[k] = anyToJson(v);
+        }
         return obj;
     }
 
@@ -2560,19 +2645,26 @@ static void convertHostNumbers(std::any& value) {
                 const Utils::JList& args, const std::any& input,
                 std::shared_ptr<Frame> environment) {
                 std::any result;
-                if (patternDepth > 0) {
-                    patternHostCalls++;
-                    std::any plainArgs = args;
-                    std::any plainInput = input;
-                    Utils::removeObjectIds(plainArgs);
-                    Utils::removeObjectIds(plainInput);
+                if (Utils::objectIdsUsed()) {
+                    const std::any plainArgs = Utils::withoutObjectIds(args);
                     result = implementation(
                         std::any_cast<const Utils::JList&>(plainArgs),
-                        plainInput, environment);
+                        Utils::withoutObjectIds(input), environment);
                 } else {
                     result = implementation(args, input, environment);
                 }
                 convertHostNumbers(result);
+                if (patternDepth > 0) {
+                    std::vector<ObjectInArguments> objects;
+                    // Not args itself, which would be copied to an std::any. The
+                    // objects are referred to.
+                    for (const auto& arg :
+                         static_cast<const std::vector<std::any>&>(args)) {
+                        collectObjects(arg, objects);
+                    }
+                    collectObjects(input, objects);
+                    restoreObjectIds(result, objects);
+                }
                 return result;
             };
     } else if (value.type() != typeid(int64_t) &&
@@ -3267,16 +3359,12 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                 // The matches are copies, so the objects in the result have ids
                 // to find the ones that matched
                 Utils::addObjectIds(result);
-                const uint64_t hostCalls = patternHostCalls;
                 std::any matched;
                 {
                     PatternScope scope;
                     matched =
                         instance->evaluateInternal(pattern, result, environment);
                 }
-                if (environment) environment->removeObjectIds();
-                // A registered function returns objects without ids
-                const bool byValue = patternHostCalls != hostCalls;
 
                 Utils::JList matches;
                 if (Utils::isArray(matched)) {
@@ -3285,37 +3373,41 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                     matches.push_back(matched);
                 }
 
+                // Whether an update has added an object of the result to
+                // another one. In jsonata-js that is the same object, so all
+                // copies of it are changed.
+                bool copied = false;
                 for (std::any match : matches) {
                     uint64_t id = 0;
                     if (const auto* object = std::any_cast<Object>(&match)) {
-                        const auto* objectId = Utils::objectId(*object);
-                        if (!objectId && byValue) {
-                            if (const auto* equal =
-                                    findEqualObject(result, match)) {
-                                objectId = Utils::objectId(*equal);
-                            }
+                        if (const auto* objectId = Utils::objectId(*object)) {
+                            id = objectId->id;
                         }
-                        if (objectId) id = objectId->id;
                     }
-                    // Changes the object in the result, if it is still there,
-                    // and the match, which is the context of the update and
-                    // delete clauses
-                    auto change = [&](const std::function<void(Object&)>& apply) {
-                        if (id == 0) return;
-                        if (auto* object = Utils::findObject(result, id)) {
-                            apply(*object);
-                        }
-                        if (auto* object = std::any_cast<Object>(&match)) {
-                            apply(*object);
-                        }
-                    };
+                    // Calls a function with the object in the result, if it is
+                    // still there
+                    auto withObject =
+                        [&](const std::function<void(Object&)>& function) {
+                            if (copied) {
+                                forEachObject(result, id, function);
+                            } else if (auto* object = findObject(result, id)) {
+                                function(*object);
+                            }
+                        };
+                    // Also changes the match, which is the context of the update
+                    // and delete clauses
+                    auto change =
+                        [&](const std::function<void(Object&)>& function) {
+                            if (id == 0) return;
+                            withObject(function);
+                            forEachObject(match, id, function);
+                        };
                     // An earlier match can have changed the object
                     if (id != 0) {
-                        if (const auto* object = Utils::findObject(result, id)) {
-                            match = *object;
-                        }
+                        const Object* current = nullptr;
+                        withObject([&](Object& object) { current = &object; });
+                        if (current) match = *current;
                     }
-                    Utils::removeObjectIds(match);
 
                     auto updateValue =
                         instance->evaluateInternal(update, match, environment);
@@ -3328,9 +3420,11 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                         }
                         change([&](Object& object) {
                             for (const auto& [key, value] : *properties) {
+                                if (Utils::isObjectId(value)) continue;
                                 object[key] = value;
                             }
                         });
+                        copied = copied || hasObjectIds(updateValue);
                     }
 
                     if (!delete_expr) continue;
@@ -4006,7 +4100,7 @@ std::any Jsonata::evaluatePartialApplication(
     if (!proc.has_value() && expr->procedure &&
         expr->procedure->type == "path" && !expr->procedure->steps.empty() &&
         environment
-            ->lookup(
+            ->lookupWithIds(
                 std::any_cast<std::string>(expr->procedure->steps[0]->value))
             .has_value()) {
         throw JException(
@@ -4214,7 +4308,7 @@ std::any Jsonata::applyNativeFunction(std::shared_ptr<Parser::Symbol> proc,
     // native function with them, without validating its signature
     Utils::JList args;
     for (const auto& param : proc->nativeParams) {
-        args.push_back(env->lookup(param));
+        args.push_back(env->lookupWithIds(param));
     }
 
     const std::any& native = proc->nativeFunction;

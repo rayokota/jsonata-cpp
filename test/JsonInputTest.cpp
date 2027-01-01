@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <jsonata/Functions.h>
 #include <jsonata/Jsonata.h>
 
+#include <cfenv>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <tuple>
@@ -112,6 +114,14 @@ TEST_F(JsonInputTest, formatBaseRoundsTheRadix) {
                      JException)
             << radix;
     }
+}
+
+TEST_F(JsonInputTest, formatBaseIgnoresTheRoundingMode) {
+    const int mode = std::fegetround();
+    std::fesetround(FE_UPWARD);
+    const auto result = Functions::formatBase(5, 2.5);
+    std::fesetround(mode);
+    EXPECT_EQ(result, "101");
 }
 
 TEST_F(JsonInputTest, distinctComparesValues) {

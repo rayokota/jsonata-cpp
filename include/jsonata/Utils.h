@@ -88,10 +88,10 @@ class Utils {
     // Sentinel type to represent a JSON null literal (distinct from undefined)
     class NullValue {};
 
-    // While the pattern of a transform is evaluated, each object in the copy
-    // that it changes has a hidden first entry with a value of this type, which
-    // tells equal objects apart. Code that lists the entries of an object has to
-    // skip it.
+    // While a transform is evaluated, each object in the copy that it changes
+    // has a hidden first entry with a value of this type, which tells equal
+    // objects apart. Code that lists the entries of an object has to skip it,
+    // and values that are passed to host code must not have it.
     struct ObjectId {
         uint64_t id;
         // The highest id of the objects in this object
@@ -310,9 +310,13 @@ class Utils {
     // Gives each object in a value an id
     static void addObjectIds(std::any& value);
     static void removeObjectIds(std::any& value);
-    // The object with an id in a value, or nullptr
-    static nlohmann::ordered_map<std::string, std::any>* findObject(
-        std::any& value, uint64_t id);
+    static std::any withoutObjectIds(std::any value) {
+        removeObjectIds(value);
+        return value;
+    }
+    // Whether any object on this thread was given an id. Without transforms,
+    // values don't have to be searched for ids.
+    static bool objectIdsUsed();
 
     // Special values
     static const std::any NONE;

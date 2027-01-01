@@ -67,6 +67,12 @@ using ExitCallback =
  */
 class Frame {
   private:
+    friend class Jsonata;
+
+    // Like lookup(), but keeps the ids that a transform gives to objects (see
+    // Utils::ObjectId)
+    std::any lookupWithIds(const std::string& name) const;
+
     std::shared_ptr<Frame> parent_;
     nlohmann::ordered_map<std::string, std::any> bindings_;
     std::chrono::time_point<std::chrono::steady_clock> timestamp_;
@@ -90,10 +96,6 @@ class Frame {
     // Variable binding and lookup
     void bind(const std::string& name, const std::any& value);
     std::any lookup(const std::string& name) const;
-
-    // Removes the ids that a transform gives to objects (see Utils::ObjectId)
-    // from the variables of this frame
-    void removeObjectIds();
 
     // Drops every binding held by this frame. Used at the end of an
     // evaluation to break the shared_ptr cycles that closures form with the

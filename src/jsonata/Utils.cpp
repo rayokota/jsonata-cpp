@@ -424,6 +424,62 @@ std::any Utils::convertNulls(const std::any& res) {
     return convertValue(result);
 }
 
+// The items of an array, or nullptr. A range has only numbers, and is left out.
+static std::vector<std::any>* arrayItems(std::any& value) {
+    if (auto* list = std::any_cast<Utils::JList>(&value)) {
+        return list->isRange() ? nullptr : list;
+    }
+    return std::any_cast<std::vector<std::any>>(&value);
+}
+
+void Utils::addObjectIds(std::any& value) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    // Not reused, so that an object of one transform isn't found in another
+    static thread_local uint64_t lastId = 0;
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const uint64_t id = ++lastId;
+        Object result;
+        result.reserve(object->size() + 1);
+        result.emplace_back("\x01id", ObjectId{id, id});
+        for (auto& entry : *object) {
+            addObjectIds(entry.second);
+            result.emplace_back(entry.first, std::move(entry.second));
+        }
+        result.front().second = ObjectId{id, lastId};
+        value = std::move(result);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) addObjectIds(item);
+    }
+}
+
+void Utils::removeObjectIds(std::any& value) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (auto* object = std::any_cast<Object>(&value)) {
+        if (objectId(*object)) object->erase(object->begin());
+        for (auto& entry : *object) removeObjectIds(entry.second);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) removeObjectIds(item);
+    }
+}
+
+nlohmann::ordered_map<std::string, std::any>* Utils::findObject(
+    std::any& value, uint64_t id) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const ObjectId* range = objectId(*object);
+        if (!range || id < range->id || id > range->last) return nullptr;
+        if (id == range->id) return object;
+        for (auto& entry : *object) {
+            if (auto* found = findObject(entry.second, id)) return found;
+        }
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) {
+            if (auto* found = findObject(item, id)) return found;
+        }
+    }
+    return nullptr;
+}
+
 void Utils::convertNullsMap(std::any& res) {
     try {
         auto& map =

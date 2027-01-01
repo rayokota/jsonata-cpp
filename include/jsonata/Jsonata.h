@@ -91,6 +91,10 @@ class Frame {
     void bind(const std::string& name, const std::any& value);
     std::any lookup(const std::string& name) const;
 
+    // Removes the ids that a transform gives to objects (see Utils::ObjectId)
+    // from the variables of this frame
+    void removeObjectIds();
+
     // Drops every binding held by this frame. Used at the end of an
     // evaluation to break the shared_ptr cycles that closures form with the
     // frames they capture.

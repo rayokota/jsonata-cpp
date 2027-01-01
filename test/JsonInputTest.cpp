@@ -99,6 +99,35 @@ TEST_F(JsonInputTest, formatLargeNumbers) {
             R"("123456789013.0")"}});
 }
 
+TEST_F(JsonInputTest, formatBaseRoundsTheRadix) {
+    check({{"$formatBase(5, x)", R"({"x": 1.5})", R"("101")"},
+           {"$formatBase(5, x)", R"({"x": 2.5})", R"("101")"},
+           {"$formatBase(5, x)", R"({"x": 3.5})", R"("11")"},
+           {"$formatBase(1295, x)", R"({"x": 35.5})", R"("zz")"},
+           {"$formatBase(1295, x)", R"({"x": 36.5})", R"("zz")"}});
+    for (const char* radix : {"1.4", "36.6", "-2", "1e300"}) {
+        EXPECT_THROW(Jsonata("$formatBase(5, x)")
+                         .evaluate(nlohmann::ordered_json{
+                             {"x", nlohmann::ordered_json::parse(radix)}}),
+                     JException)
+            << radix;
+    }
+}
+
+TEST_F(JsonInputTest, distinctComparesValues) {
+    check({{"$distinct(x)", R"({"x": [true, 1, 1.0, 0, false, true, 0.0]})",
+            "[true, 1, 0, false]"},
+           {"$distinct(x)", R"({"x": [[1], [1.0], [true], [1, 2]]})",
+            "[[1], [true], [1, 2]]"},
+           {"$distinct(x)", R"({"x": [{"v": [1]}, {"v": [true]}, {"v": [1.0]}]})",
+            R"([{"v": [1]}, {"v": [true]}])"},
+           {"$distinct(x)", R"({"x": [[], {}, [], {}, null, null]})",
+            "[[], {}, null]"},
+           // Large integers are compared exactly
+           {"$distinct(x)", R"({"x": [9007199254740992, 9007199254740993]})",
+            "[9007199254740992, 9007199254740993]"}});
+}
+
 TEST_F(JsonInputTest, formatBaseOfLargeNumbers) {
     check({{"$formatBase(x, 16)", R"({"x": 18446744073709551615})",
             R"("10000000000000000")"},

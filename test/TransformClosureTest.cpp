@@ -3,6 +3,8 @@
 
 #include <nlohmann/json.hpp>
 #include <string>
+#include <utility>
+#include <vector>
 
 // A transform (`|pattern|update,delete|`) closes over the environment it is
 // defined in, so its clauses can refer to enclosing variables. Expected
@@ -59,6 +61,72 @@ TEST(TransformClosureTest, seesRootInput) {
     EXPECT_EQ(eval(R"(o ~> |$|{"y": $$.r}|)",
                    ordered_json::parse(R"({"r": 9, "o": {"x": 1}})")),
               ordered_json::parse(R"({"x": 1, "y": 9})"));
+}
+
+// Only the objects that the pattern matches are changed, not others that are
+// equal to them.
+TEST(TransformTest, equalObjects) {
+    const auto input = ordered_json::parse(
+        R"({"x": {"p": 1}, "y": {"p": 1}, "z": [{"p": 1}, {"p": 1}]})");
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"$ ~> |y|{'q': 1}|",
+         R"({"x":{"p":1},"y":{"p":1,"q":1},"z":[{"p":1},{"p":1}]})"},
+        {"$ ~> |y|{}, 'p'|", R"({"x":{"p":1},"y":{},"z":[{"p":1},{"p":1}]})"},
+        {"$ ~> |z[1]|{'q': 1}|",
+         R"({"x":{"p":1},"y":{"p":1},"z":[{"p":1},{"p":1,"q":1}]})"},
+        {"$ ~> |z|{'q': p}, 'p'|",
+         R"({"x":{"p":1},"y":{"p":1},"z":[{"q":1},{"q":1}]})"},
+        {"$ ~> |$lookup($, 'y')|{'q': 1}|",
+         R"({"x":{"p":1},"y":{"p":1,"q":1},"z":[{"p":1},{"p":1}]})"},
+        // The second match sees what the first one changed
+        {"$ ~> |[y, y]|{'p': p + 1}|",
+         R"({"x":{"p":1},"y":{"p":3},"z":[{"p":1},{"p":1}]})"},
+        {"$ ~> |[y, $]|{'q': $count($keys($))}|",
+         R"({"x":{"p":1},"y":{"p":1,"q":1},"z":[{"p":1},{"p":1}],"q":3})"},
+        // Objects that are not in the copy
+        {"$ ~> |{'p': 1}|{'q': 1}|", input.dump()},
+        {"$ ~> |$$.y|{'q': 1}|", input.dump()}};
+    for (const auto& [expression, expected] : cases) {
+        EXPECT_EQ(eval(expression, input).dump(), expected) << expression;
+    }
+}
+
+// The ids that tell equal objects apart are not visible in the pattern
+TEST(TransformTest, patternSeesPlainObjects) {
+    const auto input =
+        ordered_json::parse(R"({"x": {"p": 1}, "y": {"p": 1}, "e": {}})");
+    const std::string changed = R"({"x":{"p":1},"y":{"p":1,"q":1},"e":{}})";
+    for (const std::string condition :
+         {"x = y", "$string(x) = '{\"p\":1}'", "$not($boolean(e))",
+          "$keys(x) = 'p'", "$count(x.*) = 1", "$count(**) = 6",
+          "$count($spread(x)) = 1", "$merge([x, e]) = {'p': 1}",
+          "$count($each(x, function($v) { $v })) = 1",
+          "$sift(x, function($v) { $v != 1 }) ~> $exists() ~> $not()",
+          "$count($distinct([x, y])) = 1", "$string($) = $string($$)"}) {
+        const std::string expression =
+            "$ ~> |" + condition + " ? y|{'q': 1}|";
+        EXPECT_EQ(eval(expression, input).dump(), changed) << expression;
+    }
+    EXPECT_EQ(eval("($t := $ ~> |$v := y|{'q': $string($v)}|; $t.y.q)", input),
+              "{\"p\":1}");
+}
+
+// A registered function gets plain objects, and can return one to change
+TEST(TransformTest, registeredFunctionInPattern) {
+    Jsonata expression("$ ~> |$second($)|{'q': 1}|");
+    size_t size = 0;
+    expression.registerFunction("second", [&](const Utils::JList& args) {
+        const auto object =
+            std::any_cast<nlohmann::ordered_map<std::string, std::any>>(args[0]);
+        size = object.size();
+        return object.at("y");
+    });
+    EXPECT_EQ(expression
+                  .evaluate(ordered_json::parse(
+                      R"({"x": {"p": 1}, "y": {"p": 2}})"))
+                  .dump(),
+              R"({"x":{"p":1},"y":{"p":2,"q":1}})");
+    EXPECT_EQ(size, 2u);
 }
 
 }  // namespace

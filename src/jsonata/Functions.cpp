@@ -437,77 +437,85 @@ std::any Functions::sort(const Utils::JList& args) {
     return result;
 }
 
-// Helper function for deep equality comparison in distinct function
-// Simplified version of Java's equals() logic for basic types and objects
-static bool isDeepEqualForDistinct(const std::any& lhs, const std::any& rhs) {
-    // If both don't have values
-    if (!lhs.has_value() && !rhs.has_value()) {
-        return true;
-    }
+namespace {
 
-    // If only one has value
+// An integer of any type: whether it is negative, and its bits
+using Integer = std::pair<bool, uint64_t>;
+
+template <typename T>
+bool readInteger(const std::any& value, std::optional<Integer>& result) {
+    const auto* number = std::any_cast<T>(&value);
+    if (!number) return false;
+    result = Integer(*number < T(0), static_cast<uint64_t>(*number));
+    return true;
+}
+
+std::optional<Integer> toInteger(const std::any& value) {
+    std::optional<Integer> result;
+    readInteger<int64_t>(value, result) || readInteger<uint64_t>(value, result) ||
+        readInteger<int>(value, result) ||
+        readInteger<unsigned int>(value, result) ||
+        readInteger<long>(value, result) ||
+        readInteger<unsigned long>(value, result) ||
+        readInteger<long long>(value, result) ||
+        readInteger<unsigned long long>(value, result);
+    return result;
+}
+
+}  // namespace
+
+// Like isDeepEqual in jsonata-js: numbers are equal if their values are, and
+// arrays and objects if their contents are
+bool Functions::isDeepEqual(const std::any& lhs, const std::any& rhs) {
     if (!lhs.has_value() || !rhs.has_value()) {
-        return false;
+        return lhs.has_value() == rhs.has_value();
     }
 
-    // Different types are not equal
-    if (lhs.type() != rhs.type()) {
-        return false;
+    if (Utils::isNumeric(lhs) && Utils::isNumeric(rhs)) {
+        // Two integers are not converted, so that large ones are compared
+        // exactly
+        if (const auto left = toInteger(lhs)) {
+            if (const auto right = toInteger(rhs)) return *left == *right;
+        }
+        return Utils::toDouble(lhs) == Utils::toDouble(rhs);
     }
 
-    if (Utils::isNullValue(lhs)) {
+    if (Utils::isArray(lhs) && Utils::isArray(rhs)) {
+        const Utils::JList left = Utils::arrayify(lhs);
+        const Utils::JList right = Utils::arrayify(rhs);
+        if (left.size() != right.size()) return false;
+        for (size_t i = 0; i < left.size(); i++) {
+            if (!isDeepEqual(left[i], right[i])) return false;
+        }
         return true;
     }
 
-    try {
-        // Compare basic types
-        if (lhs.type() == typeid(std::string)) {
-            return std::any_cast<std::string>(lhs) ==
-                   std::any_cast<std::string>(rhs);
-        }
-        if (lhs.type() == typeid(double)) {
-            return std::any_cast<double>(lhs) == std::any_cast<double>(rhs);
-        }
-        if (lhs.type() == typeid(int64_t)) {
-            return std::any_cast<int64_t>(lhs) == std::any_cast<int64_t>(rhs);
-        }
-        if (lhs.type() == typeid(uint64_t)) {
-            return std::any_cast<uint64_t>(lhs) == std::any_cast<uint64_t>(rhs);
-        }
-        if (lhs.type() == typeid(bool)) {
-            return std::any_cast<bool>(lhs) == std::any_cast<bool>(rhs);
-        }
+    if (lhs.type() != rhs.type()) return false;
 
-        // Compare direct map objects
-        if (lhs.type() ==
-            typeid(nlohmann::ordered_map<std::string, std::any>)) {
-            const auto& leftMap =
-                std::any_cast<nlohmann::ordered_map<std::string, std::any>>(
-                    lhs);
-            const auto& rightMap =
-                std::any_cast<nlohmann::ordered_map<std::string, std::any>>(
-                    rhs);
+    if (Utils::isNullValue(lhs)) return true;
+    if (const auto* left = std::any_cast<std::string>(&lhs)) {
+        return *left == *std::any_cast<std::string>(&rhs);
+    }
+    if (const auto* left = std::any_cast<bool>(&lhs)) {
+        return *left == *std::any_cast<bool>(&rhs);
+    }
 
-            if (leftMap.size() != rightMap.size()) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (const auto* left = std::any_cast<Object>(&lhs)) {
+        const auto* right = std::any_cast<Object>(&rhs);
+        if (Utils::entryCount(*left) != Utils::entryCount(*right)) return false;
+        for (const auto& [key, value] : *left) {
+            if (Utils::isObjectId(value)) continue;
+            auto it = right->find(key);
+            if (it == right->end() || !isDeepEqual(value, it->second)) {
                 return false;
             }
-
-            for (const auto& pair : leftMap) {
-                auto it = rightMap.find(pair.first);
-                if (it == rightMap.end() ||
-                    !isDeepEqualForDistinct(pair.second, it->second)) {
-                    return false;
-                }
-            }
-            return true;
         }
-
-        // For other types, consider them equal if they're the same object
-        return false;
-
-    } catch (const std::bad_any_cast&) {
-        return false;
+        return true;
     }
+
+    // Other values, e.g. functions, are not compared
+    return false;
 }
 
 std::any Functions::distinct(const std::any& _arr) {
@@ -539,7 +547,7 @@ std::any Functions::distinct(const std::any& _arr) {
         // Check if this value is already in results using deep equality
         bool includes = false;
         for (const auto& existing : results) {
-            if (isDeepEqualForDistinct(value, existing)) {
+            if (isDeepEqual(value, existing)) {
                 includes = true;
                 break;
             }
@@ -803,17 +811,23 @@ std::optional<double> Functions::power(double base, double exponent) {
     return result;
 }
 
-std::optional<std::string> Functions::formatBase(double value, int64_t radix) {
+std::optional<std::string> Functions::formatBase(double value, double base) {
     // Round the value to integer first
     auto roundedValue = round(value, 0);
     if (!roundedValue) {
         return std::nullopt;
     }
 
-    // Validate radix range
-    if (radix < 2 || radix > 36) {
-        throw JException("D3100", 0, radix);
+    // The radix is rounded like the value. It is checked as a double, which also
+    // works if it is too large for an integer.
+    base = *round(base, 0);
+    if (!(base >= 2 && base <= 36)) {
+        if (std::abs(base) < 0x1p63) {
+            throw JException("D3100", 0, static_cast<int64_t>(base));
+        }
+        throw JException("D3100", 0, base);
     }
+    const int64_t radix = static_cast<int64_t>(base);
 
     const bool isNegative = *roundedValue < 0;
     double number = std::abs(*roundedValue);
@@ -1338,9 +1352,9 @@ Functions::getFunctionRegistry() {
                                    // Match Java: pass the value as double to
                                    // formatBase for proper rounding
                                    double value = Utils::toDouble(args[0]);
-                                   int64_t radix =
+                                   double radix =
                                        (args.size() >= 2 && isNumber(args[1]))
-                                           ? Utils::toLong(args[1])
+                                           ? Utils::toDouble(args[1])
                                            : 10;
                                    auto result = formatBase(value, radix);
                                    return result ? std::any(*result)
@@ -1859,7 +1873,7 @@ std::optional<bool> Functions::toBoolean(const std::any& arg) {
                    typeid(nlohmann::ordered_map<std::string, std::any>)) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(arg);
-            result = !map.empty();
+            result = Utils::entryCount(map) > 0;
         }
         // Functions are falsy
         else if (isLambda(arg)) {
@@ -2296,6 +2310,7 @@ std::any Functions::merge(const Utils::JList& args) {
                             std::any_cast<const nlohmann::ordered_map<
                                 std::string, std::any>&>(item);
                         for (const auto& entry : map) {
+                            if (Utils::isObjectId(entry.second)) continue;
                             result[entry.first] = entry.second;
                         }
                     }
@@ -2411,6 +2426,7 @@ std::any Functions::spread(const Utils::JList& args) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(arg);
             for (const auto& entry : map) {
+                if (Utils::isObjectId(entry.second)) continue;
                 nlohmann::ordered_map<std::string, std::any> obj;
                 obj[entry.first] = entry.second;
                 result.push_back(obj);
@@ -2450,6 +2466,7 @@ std::any Functions::sift(const Utils::JList& args) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(objectArg);
             for (const auto& entry : map) {
+                if (Utils::isObjectId(entry.second)) continue;
                 // Prepare arguments for the predicate function
                 auto funcArgs = hofFuncArgs(predicateArg, entry.second,
                                             entry.first, objectArg);
@@ -2521,6 +2538,7 @@ void Functions::stringifyInternal(std::ostringstream& os, const std::any& arg,
             auto map =
                 std::any_cast<nlohmann::ordered_map<std::string, std::any>>(
                     arg);
+            if (Utils::objectId(map)) map.erase(map.begin());
             os << "{";
             if (prettify && !map.empty()) os << "\n";
 
@@ -3078,6 +3096,7 @@ Utils::JList Functions::keys(const std::any& arg) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(arg);
             for (const auto& [key, value] : map) {
+                if (Utils::isObjectId(value)) continue;
                 result.push_back(key);
             }
         }
@@ -3126,6 +3145,7 @@ std::any Functions::each(const std::any& obj, const std::any& func) {
             for (const auto& entry : map) {
                 const std::string& key = entry.first;
                 const std::any& value = entry.second;
+                if (Utils::isObjectId(value)) continue;
 
                 // Java: var func_args = hofFuncArgs(func, obj.get(key), key,
                 // obj);
@@ -4203,7 +4223,7 @@ std::any Functions::lookup(const std::any& input, const std::string& key) {
             const auto& map = std::any_cast<
                 const nlohmann::ordered_map<std::string, std::any>&>(input);
             auto it = map.find(key);
-            if (it != map.end()) {
+            if (it != map.end() && !Utils::isObjectId(it->second)) {
                 auto result = it->second;
                 // Java: Detect the case where the value is null
                 if (!result.has_value()) {
@@ -4233,24 +4253,10 @@ void Functions::assertFn(bool condition, const std::string& message) {
 }
 
 std::any Functions::functionClone(const std::any& arg) {
-    // Deep cloning would require complex recursive logic
-    // For now, return a shallow copy for basic types
-    if (!arg.has_value()) {
-        return std::any{};
-    }
-
-    try {
-        // For basic types, return a copy
-        if (Utils::isPrimitive(arg)) {
-            return arg;
-        }
-
-        // For complex types, we'd need recursive cloning
-        // This is a simplified implementation
-        return arg;
-    } catch (const std::bad_any_cast&) {
-        return std::any{};
-    }
+    // Copying a value copies everything in it
+    std::any result = arg;
+    Utils::removeObjectIds(result);
+    return result;
 }
 
 // Missing critical functions from Java

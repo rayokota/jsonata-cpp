@@ -25,6 +25,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -86,6 +87,16 @@ class Utils {
   public:
     // Sentinel type to represent a JSON null literal (distinct from undefined)
     class NullValue {};
+
+    // While a transform is evaluated, each object in the copy that it changes
+    // has a hidden first entry with a value of this type, which tells equal
+    // objects apart. Code that lists the entries of an object has to skip it,
+    // and values that are passed to host code must not have it.
+    struct ObjectId {
+        uint64_t id;
+        // The highest id of the objects in this object
+        uint64_t last;
+    };
 
     // Unified list type that can represent either a regular list or a range
     // (declared first for use in function signatures)
@@ -280,6 +291,33 @@ class Utils {
     static std::any convertValue(const std::any& val);
     static std::any convertNulls(const std::any& res);
     static void quote(const std::string& string, std::ostringstream& w);
+
+    // The hidden entry of an object, see ObjectId
+    static bool isObjectId(const std::any& value) {
+        return value.type() == typeid(ObjectId);
+    }
+    // The id of an object, or nullptr
+    static const ObjectId* objectId(
+        const nlohmann::ordered_map<std::string, std::any>& object) {
+        return object.empty() ? nullptr
+                              : std::any_cast<ObjectId>(&object.front().second);
+    }
+    // The number of entries without the hidden one
+    static size_t entryCount(
+        const nlohmann::ordered_map<std::string, std::any>& object) {
+        return object.size() - (objectId(object) ? 1 : 0);
+    }
+    // Gives each object in a value an id
+    static void addObjectIds(std::any& value);
+    static void removeObjectIds(std::any& value);
+    static std::any withoutObjectIds(std::any value) {
+        removeObjectIds(value);
+        return value;
+    }
+    // Whether values on this thread can have objects with ids. Without
+    // transforms, they don't have to be searched for them.
+    static bool objectIdsUsed();
+    static void setObjectIdsUsed(bool used);
 
     // Special values
     static const std::any NONE;

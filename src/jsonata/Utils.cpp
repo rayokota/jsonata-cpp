@@ -424,6 +424,54 @@ std::any Utils::convertNulls(const std::any& res) {
     return convertValue(result);
 }
 
+// The items of an array, or nullptr. A range has only numbers, and is left out.
+static std::vector<std::any>* arrayItems(std::any& value) {
+    if (auto* list = std::any_cast<Utils::JList>(&value)) {
+        return list->isRange() ? nullptr : list;
+    }
+    return std::any_cast<std::vector<std::any>>(&value);
+}
+
+// The last id that was given to an object. Ids are not reused, so that an object
+// of one transform isn't found in another.
+static thread_local uint64_t lastId = 0;
+static thread_local bool idsUsed = false;
+
+bool Utils::objectIdsUsed() { return idsUsed; }
+
+void Utils::setObjectIdsUsed(bool used) { idsUsed = used; }
+
+void Utils::addObjectIds(std::any& value) {
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const uint64_t id = ++lastId;
+        idsUsed = true;
+        Object result;
+        result.reserve(object->size() + 1);
+        // The key is not valid UTF-8, so it can't be one of the data
+        result.emplace_back("\xFFid", ObjectId{id, id});
+        for (auto& entry : *object) {
+            addObjectIds(entry.second);
+            result.emplace_back(entry.first, std::move(entry.second));
+        }
+        result.front().second = ObjectId{id, lastId};
+        value = std::move(result);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) addObjectIds(item);
+    }
+}
+
+void Utils::removeObjectIds(std::any& value) {
+    if (!objectIdsUsed()) return;
+    using Object = nlohmann::ordered_map<std::string, std::any>;
+    if (auto* object = std::any_cast<Object>(&value)) {
+        if (objectId(*object)) object->erase(object->begin());
+        for (auto& entry : *object) removeObjectIds(entry.second);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) removeObjectIds(item);
+    }
+}
+
 void Utils::convertNullsMap(std::any& res) {
     try {
         auto& map =

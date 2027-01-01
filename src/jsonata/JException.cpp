@@ -309,9 +309,9 @@ JException::JException(const std::string& error, int64_t location,
           error, location, {currentToken, expected, extra}, false)),
       error_(error),
       location_(location),
-      current_(currentToken),
-      expected_(expected),
-      extra_(extra) {}
+      current_(Utils::withoutObjectIds(currentToken)),
+      expected_(Utils::withoutObjectIds(expected)),
+      extra_(Utils::withoutObjectIds(extra)) {}
 
 JException::JException(const std::exception& cause, const std::string& error,
                        int64_t location, const std::any& currentToken,
@@ -320,8 +320,8 @@ JException::JException(const std::exception& cause, const std::string& error,
           generateMessage(error, location, {currentToken, expected}, false)),
       error_(error),
       location_(location),
-      current_(currentToken),
-      expected_(expected) {
+      current_(Utils::withoutObjectIds(currentToken)),
+      expected_(Utils::withoutObjectIds(expected)) {
     // Note: C++ doesn't have built-in exception chaining like Java, but we can
     // mention the cause in the message
 }

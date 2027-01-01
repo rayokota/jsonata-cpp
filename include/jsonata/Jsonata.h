@@ -67,6 +67,12 @@ using ExitCallback =
  */
 class Frame {
   private:
+    friend class Jsonata;
+
+    // Like lookup(), but keeps the ids that a transform gives to objects (see
+    // Utils::ObjectId)
+    std::any lookupWithIds(const std::string& name) const;
+
     std::shared_ptr<Frame> parent_;
     nlohmann::ordered_map<std::string, std::any> bindings_;
     std::chrono::time_point<std::chrono::steady_clock> timestamp_;
@@ -123,10 +129,8 @@ class Frame {
         sharedTimebox_ = other.getTimebox();
     }
 
-    // Bindings access
-    const nlohmann::ordered_map<std::string, std::any>& getBindings() const {
-        return bindings_;
-    }
+    // A copy of the variables of this frame
+    nlohmann::ordered_map<std::string, std::any> getBindings() const;
 };
 
 /**

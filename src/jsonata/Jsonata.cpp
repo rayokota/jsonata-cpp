@@ -89,14 +89,24 @@ void Frame::bind(const std::string& name, const std::any& value) {
 }
 
 std::any Frame::lookup(const std::string& name) const {
+    return Utils::withoutObjectIds(lookupWithIds(name));
+}
+
+std::any Frame::lookupWithIds(const std::string& name) const {
     auto it = bindings_.find(name);
     if (it != bindings_.end()) {
         return it->second;
     }
     if (parent_) {
-        return parent_->lookup(name);
+        return parent_->lookupWithIds(name);
     }
     return std::any{};  // null
+}
+
+nlohmann::ordered_map<std::string, std::any> Frame::getBindings() const {
+    auto bindings = bindings_;
+    for (auto& binding : bindings) Utils::removeObjectIds(binding.second);
+    return bindings;
 }
 
 void Frame::clearBindings() { bindings_.clear(); }
@@ -172,6 +182,142 @@ std::any callName(const std::shared_ptr<Parser::Symbol>& expr) {
 // function called back into JSONata (see Jsonata::applyNativeFunction)
 thread_local uint64_t applyCount = 0;
 
+// The number of transform patterns that are being evaluated
+thread_local int patternDepth = 0;
+
+class PatternScope {
+  public:
+    PatternScope() { ++patternDepth; }
+    ~PatternScope() { --patternDepth; }
+    PatternScope(const PatternScope&) = delete;
+    PatternScope& operator=(const PatternScope&) = delete;
+};
+
+using Object = nlohmann::ordered_map<std::string, std::any>;
+
+// The items of an array, or nullptr. A range has only numbers, and is left out.
+const std::vector<std::any>* arrayItems(const std::any& value) {
+    if (const auto* list = std::any_cast<Utils::JList>(&value)) {
+        return list->isRange() ? nullptr : list;
+    }
+    return std::any_cast<std::vector<std::any>>(&value);
+}
+
+std::vector<std::any>* arrayItems(std::any& value) {
+    return const_cast<std::vector<std::any>*>(
+        arrayItems(static_cast<const std::any&>(value)));
+}
+
+// Calls a function with each object in a value that has an id. Objects in it
+// come before it, so that the function can add objects to it.
+void forEachObject(std::any& value, uint64_t id,
+                   const std::function<void(Object&)>& function) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        for (auto& entry : *object) forEachObject(entry.second, id, function);
+        const auto* objectId = Utils::objectId(*object);
+        if (objectId && objectId->id == id) function(*object);
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) forEachObject(item, id, function);
+    }
+}
+
+// The object with an id in a value with ids that hasn't been changed otherwise
+// than by adding values without ids, or nullptr
+Object* findObject(std::any& value, uint64_t id) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const auto* range = Utils::objectId(*object);
+        if (!range || id < range->id || id > range->last) return nullptr;
+        if (id == range->id) return object;
+        for (auto& entry : *object) {
+            if (auto* found = findObject(entry.second, id)) return found;
+        }
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) {
+            if (auto* found = findObject(item, id)) return found;
+        }
+    }
+    return nullptr;
+}
+
+bool hasObjectIds(const std::any& value) {
+    if (const auto* object = std::any_cast<Object>(&value)) {
+        if (Utils::objectId(*object)) return true;
+        for (const auto& entry : *object) {
+            if (hasObjectIds(entry.second)) return true;
+        }
+    } else if (const auto* items = arrayItems(value)) {
+        for (const auto& item : *items) {
+            if (hasObjectIds(item)) return true;
+        }
+    }
+    return false;
+}
+
+// An object with an id in the arguments of a registered function
+struct ObjectInArguments {
+    const std::any* value;
+    bool returned = false;
+};
+
+void collectObjects(const std::any& value,
+                    std::vector<ObjectInArguments>& objects) {
+    if (const auto* object = std::any_cast<Object>(&value)) {
+        if (Utils::objectId(*object)) objects.push_back({&value});
+        for (const auto& entry : *object) collectObjects(entry.second, objects);
+    } else if (const auto* items = arrayItems(value)) {
+        for (const auto& item : *items) collectObjects(item, objects);
+    }
+}
+
+// Gives the objects in a value the ids of those in an equal value, and changes
+// nothing else, e.g. the order of the properties
+void copyObjectIds(std::any& value, const std::any& source) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        const auto* sourceObject = std::any_cast<Object>(&source);
+        if (!sourceObject || !Utils::objectId(*sourceObject)) return;
+        Object result;
+        result.reserve(object->size() + 1);
+        result.push_back(sourceObject->front());
+        for (auto& entry : *object) {
+            auto it = sourceObject->find(entry.first);
+            if (it != sourceObject->end()) copyObjectIds(entry.second, it->second);
+            result.emplace_back(entry.first, std::move(entry.second));
+        }
+        value = std::move(result);
+    } else if (auto* items = arrayItems(value)) {
+        const auto* sourceItems = arrayItems(source);
+        if (!sourceItems) return;
+        for (size_t i = 0; i < items->size() && i < sourceItems->size(); i++) {
+            copyObjectIds((*items)[i], (*sourceItems)[i]);
+        }
+    }
+}
+
+// A registered function gets and returns objects without ids. Those in its
+// result that are equal to objects in its arguments are taken to be these.
+void restoreObjectIds(std::any& value, std::vector<ObjectInArguments>& objects) {
+    if (auto* object = std::any_cast<Object>(&value)) {
+        ObjectInArguments* match = nullptr;
+        for (auto& candidate : objects) {
+            if ((match && candidate.returned) ||
+                !Functions::isDeepEqual(*candidate.value, value)) {
+                continue;
+            }
+            match = &candidate;
+            // Equal objects are returned in their order
+            if (!candidate.returned) break;
+        }
+        if (match) {
+            match->returned = true;
+            copyObjectIds(value, *match->value);
+        } else {
+            for (auto& entry : *object) restoreObjectIds(entry.second, objects);
+        }
+    } else if (auto* items = arrayItems(value)) {
+        for (auto& item : *items) restoreObjectIds(item, objects);
+    }
+}
+
 // Whether an evaluation on this thread has applied its max sequence length
 // (see SequenceScope)
 thread_local bool sequenceScopeActive = false;
@@ -240,6 +386,8 @@ class EvaluationScope {
         Jsonata::tls_environment_ = std::move(previousEnvironment_);
         registry_.releaseAll();
         currentFrameRegistry = previousRegistry_;
+        // The result was converted to JSON, and the variables are gone
+        Utils::setObjectIdsUsed(previousObjectIdsUsed_);
     }
 
     EvaluationScope(const EvaluationScope&) = delete;
@@ -250,6 +398,7 @@ class EvaluationScope {
     FrameRegistry* previousRegistry_;
     std::any previousInput_;
     std::shared_ptr<Frame> previousEnvironment_;
+    bool previousObjectIdsUsed_ = Utils::objectIdsUsed();
     SequenceScope sequenceScope_;
 };
 
@@ -342,7 +491,8 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
         // than whichever instance was constructed last on this thread (which
         // may since have been destroyed), and restores the previous one after
         CurrentInstanceScope instanceScope(this);
-        return getPerThreadInstance()->_evaluate(expr, input, environment);
+        return Utils::withoutObjectIds(
+            getPerThreadInstance()->_evaluate(expr, input, environment));
     }
     // A nested call (e.g. from a native function) is an evaluation of its own:
     // it starts its runtime bounds afresh and restores those of the enclosing
@@ -351,7 +501,8 @@ std::any Jsonata::evaluate(std::shared_ptr<Parser::Symbol> expr,
     // evaluateInternal() instead.
     Timebox::Scope timeboxScope(environment ? Timebox::find(*environment)
                                             : nullptr);
-    return getPerThreadInstance()->_evaluate(expr, input, environment);
+    return Utils::withoutObjectIds(
+        getPerThreadInstance()->_evaluate(expr, input, environment));
 }
 
 std::any Jsonata::evaluateInternal(std::shared_ptr<Parser::Symbol> expr,
@@ -381,11 +532,11 @@ std::any Jsonata::_evaluate(std::shared_ptr<Parser::Symbol> expr,
     tls_environment_ = environment;
 
     // Entry callback
-    auto entryCallback = environment->lookup("__evaluate_entry");
+    auto entryCallback = environment->lookupWithIds("__evaluate_entry");
     if (entryCallback.has_value()) {
         try {
             auto callback = std::any_cast<EntryCallback>(entryCallback);
-            callback(expr, input, environment);
+            callback(expr, Utils::withoutObjectIds(input), environment);
         } catch (const std::bad_any_cast&) {
             // Ignore invalid callback
         }
@@ -463,11 +614,12 @@ std::any Jsonata::_evaluate(std::shared_ptr<Parser::Symbol> expr,
     }
 
     // Exit callback
-    auto exitCallback = environment->lookup("__evaluate_exit");
+    auto exitCallback = environment->lookupWithIds("__evaluate_exit");
     if (exitCallback.has_value()) {
         try {
             auto callback = std::any_cast<ExitCallback>(exitCallback);
-            callback(expr, input, environment, result);
+            callback(expr, Utils::withoutObjectIds(input), environment,
+                     Utils::withoutObjectIds(result));
         } catch (const std::bad_any_cast&) {
             // Ignore invalid callback
         }
@@ -571,7 +723,7 @@ std::any Jsonata::evaluateVariable(std::shared_ptr<Parser::Symbol> expr,
             return input;
         } else {
             // Java reference: lookup variable name in environment (line 1293)
-            return environment->lookup(varName);
+            return environment->lookupWithIds(varName);
         }
     } catch (const std::bad_any_cast&) {
         return std::any{};
@@ -977,6 +1129,7 @@ std::any Jsonata::evaluateWildcard(std::shared_ptr<Parser::Symbol> expr,
                 std::any_cast<nlohmann::ordered_map<std::string, std::any>>(
                     _input);
             for (const auto& [key, value] : map) {
+                if (Utils::isObjectId(value)) continue;
                 // Java reference line 713: if((value instanceof List))
                 if (value.has_value() && Utils::isArray(value)) {
                     // Flatten arrays and append
@@ -1386,11 +1539,12 @@ bool Jsonata::deepEquals(const std::any& lhs, const std::any& rhs) {
             std::any_cast<const nlohmann::ordered_map<std::string, std::any>&>(
                 rhsConverted);
 
-        if (leftMap.size() != rightMap.size()) {
+        if (Utils::entryCount(leftMap) != Utils::entryCount(rightMap)) {
             return false;
         }
 
         for (const auto& [key, value] : leftMap) {
+            if (Utils::isObjectId(value)) continue;
             auto it = rightMap.find(key);
             if (it == rightMap.end() || !deepEquals(value, it->second)) {
                 return false;
@@ -1585,6 +1739,7 @@ void Jsonata::recurseDescendants(const std::any& input,
                 std::any_cast<nlohmann::ordered_map<std::string, std::any>>(
                     input);
             for (const auto& [key, value] : map) {
+                if (Utils::isObjectId(value)) continue;
                 recurseDescendants(value, results);
             }
         } catch (const std::bad_any_cast&) {
@@ -2071,7 +2226,7 @@ std::any Jsonata::evaluateParent(std::shared_ptr<Parser::Symbol> expr,
             auto slotSymbol =
                 std::any_cast<std::shared_ptr<Parser::Symbol>>(expr->slot);
             if (slotSymbol && !slotSymbol->label.empty()) {
-                auto result = environment->lookup(slotSymbol->label);
+                auto result = environment->lookupWithIds(slotSymbol->label);
                 if (result.has_value()) {
                     return result;
                 }
@@ -2338,7 +2493,9 @@ static std::any nullToValue(std::any value) {
         const auto& map =
             std::any_cast<const nlohmann::ordered_map<std::string, std::any>&>(
                 value);
-        for (const auto& [k, v] : map) obj[k] = anyToOrderedJson(v);
+        for (const auto& [k, v] : map) {
+            if (!Utils::isObjectId(v)) obj[k] = anyToOrderedJson(v);
+        }
         return obj;
     }
     if (type == typeid(std::shared_ptr<Parser::Symbol>)) {
@@ -2433,7 +2590,9 @@ static std::any nullToValue(std::any value) {
         const auto& map =
             std::any_cast<const nlohmann::ordered_map<std::string, std::any>&>(
                 value);
-        for (const auto& [k, v] : map) obj[k] = anyToJson(v);
+        for (const auto& [k, v] : map) {
+            if (!Utils::isObjectId(v)) obj[k] = anyToJson(v);
+        }
         return obj;
     }
 
@@ -2518,8 +2677,27 @@ static void convertHostNumbers(std::any& value) {
             [implementation = function->implementation](
                 const Utils::JList& args, const std::any& input,
                 std::shared_ptr<Frame> environment) {
-                std::any result = implementation(args, input, environment);
+                std::any result;
+                if (Utils::objectIdsUsed()) {
+                    const std::any plainArgs = Utils::withoutObjectIds(args);
+                    result = implementation(
+                        std::any_cast<const Utils::JList&>(plainArgs),
+                        Utils::withoutObjectIds(input), environment);
+                } else {
+                    result = implementation(args, input, environment);
+                }
                 convertHostNumbers(result);
+                if (patternDepth > 0) {
+                    std::vector<ObjectInArguments> objects;
+                    // Not args itself, which would be copied to an std::any. The
+                    // objects are referred to.
+                    for (const auto& arg :
+                         static_cast<const std::vector<std::any>&>(args)) {
+                        collectObjects(arg, objects);
+                    }
+                    collectObjects(input, objects);
+                    restoreObjectIds(result, objects);
+                }
                 return result;
             };
     } else if (value.type() != typeid(int64_t) &&
@@ -2743,7 +2921,7 @@ nlohmann::ordered_json Jsonata::evaluate(const nlohmann::ordered_json& input,
     // concurrent mutations of the shared environment.
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
-        for (const auto& [key, value] : bindings->getBindings()) {
+        for (const auto& [key, value] : bindings->bindings_) {
             std::any converted = value;
             convertHostNumbers(converted);
             exec_env->bind(key, converted);
@@ -2829,7 +3007,7 @@ nlohmann::json Jsonata::evaluate(const nlohmann::json& input,
 
     std::shared_ptr<Frame> exec_env = createEvaluationFrame(environment_);
     if (bindings != nullptr) {
-        for (const auto& [key, value] : bindings->getBindings()) {
+        for (const auto& [key, value] : bindings->bindings_) {
             std::any converted = value;
             convertHostNumbers(converted);
             exec_env->bind(key, converted);
@@ -3211,265 +3389,140 @@ std::any Jsonata::applyProcedure(const std::any& _proc,
                 if (!instance) {
                     throw JException("No current Jsonata instance available");
                 }
-                auto _matches =
-                    instance->evaluateInternal(pattern, result, environment);
+                // The matches are copies, so the objects in the result have ids
+                // to find the ones that matched
+                Utils::addObjectIds(result);
+                std::any matched;
+                {
+                    PatternScope scope;
+                    matched =
+                        instance->evaluateInternal(pattern, result, environment);
+                }
 
-                if (_matches.has_value()) {
-                    // Convert to array if not already array
-                    Utils::JList matches;
-                    if (Utils::isArray(_matches)) {
-                        matches = Utils::arrayify(_matches);
-                    } else {
-                        matches.push_back(_matches);
-                    }
+                Utils::JList matches;
+                if (Utils::isArray(matched)) {
+                    matches = Utils::arrayify(matched);
+                } else if (matched.has_value()) {
+                    matches.push_back(matched);
+                }
 
-                    // Helper lambdas for deep comparison and in-place
-                    // update/delete on result
-                    std::function<bool(const std::any&, const std::any&)>
-                        deepEqualsAny =
-                            [&](const std::any& a, const std::any& b) -> bool {
-                        if (!a.has_value() && !b.has_value()) return true;
-                        if (!a.has_value() || !b.has_value()) return false;
-                        if (Utils::isNullValue(a) && Utils::isNullValue(b))
-                            return true;
-                        if (a.type() == typeid(std::string) &&
-                            b.type() == typeid(std::string))
-                            return std::any_cast<std::string>(a) ==
-                                   std::any_cast<std::string>(b);
-                        if (Utils::isNumeric(a) && Utils::isNumeric(b)) {
-                            try {
-                                double da = Utils::toDouble(a);
-                                double db = Utils::toDouble(b);
-                                return da == db;
-                            } catch (...) { /* fallthrough */
-                            }
-                        }
-                        if (a.type() == typeid(bool) &&
-                            b.type() == typeid(bool))
-                            return std::any_cast<bool>(a) ==
-                                   std::any_cast<bool>(b);
-                        if (a.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>) &&
-                            b.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>)) {
-                            const auto& ma =
-                                std::any_cast<const nlohmann::ordered_map<
-                                    std::string, std::any>&>(a);
-                            const auto& mb =
-                                std::any_cast<const nlohmann::ordered_map<
-                                    std::string, std::any>&>(b);
-                            if (ma.size() != mb.size()) return false;
-                            for (const auto& [k, va] : ma) {
-                                auto it = mb.find(k);
-                                if (it == mb.end()) return false;
-                                if (!deepEqualsAny(va, it->second))
-                                    return false;
-                            }
-                            return true;
-                        }
-                        // Compare arrays (Utils::JList and
-                        // std::vector<std::any>)
-                        auto toList =
-                            [&](const std::any& v) -> std::vector<std::any> {
-                            if (v.type() == typeid(Utils::JList)) {
-                                const auto& jl =
-                                    std::any_cast<const Utils::JList&>(v);
-                                return std::vector<std::any>(jl.begin(),
-                                                             jl.end());
-                            } else if (v.type() ==
-                                       typeid(std::vector<std::any>)) {
-                                return std::any_cast<
-                                    const std::vector<std::any>&>(v);
-                            } else {
-                                return {};
-                            }
-                        };
-                        if (Utils::isArray(a) && Utils::isArray(b)) {
-                            auto la = toList(a);
-                            auto lb = toList(b);
-                            if (la.size() != lb.size()) return false;
-                            for (size_t i = 0; i < la.size(); ++i) {
-                                if (!deepEqualsAny(la[i], lb[i])) return false;
-                            }
-                            return true;
-                        }
-                        return false;
-                    };
-
-                    std::function<bool(
-                        std::any&, const std::any&,
-                        const nlohmann::ordered_map<std::string, std::any>&)>
-                        applyUpdateToFirstMatch =
-                            [&](std::any& node, const std::any& target,
-                                const nlohmann::ordered_map<
-                                    std::string, std::any>& updateMap) -> bool {
-                        if (node.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>) &&
-                            target.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>)) {
-                            if (deepEqualsAny(node, target)) {
-                                auto& m = std::any_cast<nlohmann::ordered_map<
-                                    std::string, std::any>&>(node);
-                                for (const auto& [k, v] : updateMap) {
-                                    m[k] = v;
-                                }
-                                return true;
-                            }
-                            auto& m = std::any_cast<
-                                nlohmann::ordered_map<std::string, std::any>&>(
-                                node);
-                            for (auto it = m.begin(); it != m.end(); ++it) {
-                                if (applyUpdateToFirstMatch(it->second, target,
-                                                            updateMap))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        // Traverse arrays
-                        if (node.type() == typeid(Utils::JList)) {
-                            auto& jl = std::any_cast<Utils::JList&>(node);
-                            for (auto& item : jl) {
-                                if (applyUpdateToFirstMatch(item, target,
-                                                            updateMap))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        if (node.type() == typeid(std::vector<std::any>)) {
-                            auto& vec =
-                                std::any_cast<std::vector<std::any>&>(node);
-                            for (auto& item : vec) {
-                                if (applyUpdateToFirstMatch(item, target,
-                                                            updateMap))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        return false;
-                    };
-
-                    std::function<bool(std::any&, const std::any&,
-                                       const std::vector<std::string>&)>
-                        applyDeleteToFirstMatch =
-                            [&](std::any& node, const std::any& target,
-                                const std::vector<std::string>& deletions)
-                        -> bool {
-                        if (node.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>) &&
-                            target.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>)) {
-                            if (deepEqualsAny(node, target)) {
-                                auto& m = std::any_cast<nlohmann::ordered_map<
-                                    std::string, std::any>&>(node);
-                                for (const auto& key : deletions) {
-                                    m.erase(key);
-                                }
-                                return true;
-                            }
-                            auto& m = std::any_cast<
-                                nlohmann::ordered_map<std::string, std::any>&>(
-                                node);
-                            for (auto it = m.begin(); it != m.end(); ++it) {
-                                if (applyDeleteToFirstMatch(it->second, target,
-                                                            deletions))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        if (node.type() == typeid(Utils::JList)) {
-                            auto& jl = std::any_cast<Utils::JList&>(node);
-                            for (auto& item : jl) {
-                                if (applyDeleteToFirstMatch(item, target,
-                                                            deletions))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        if (node.type() == typeid(std::vector<std::any>)) {
-                            auto& vec =
-                                std::any_cast<std::vector<std::any>&>(node);
-                            for (auto& item : vec) {
-                                if (applyDeleteToFirstMatch(item, target,
-                                                            deletions))
-                                    return true;
-                            }
-                            return false;
-                        }
-                        return false;
-                    };
-
-                    // Process each match
-                    for (size_t i = 0; i < matches.size(); ++i) {
-                        auto match = matches[i];
-                        // Evaluate update in the context of the match
-                        auto updateValue =
-                            instance->evaluateInternal(update, match, environment);
-                        if (updateValue.has_value()) {
-                            if (updateValue.type() !=
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>)) {
-                                throw JException("T2011", update->position,
-                                                 updateValue);
-                            }
-                            const auto& updateMap =
-                                std::any_cast<const nlohmann::ordered_map<
-                                    std::string, std::any>&>(updateValue);
-                            // Apply update to the first occurrence of match
-                            // within result
-                            applyUpdateToFirstMatch(result, match, updateMap);
-                            // Align with Java semantics: in Java, 'match' is a
-                            // direct reference into 'result' and thus reflects
-                            // updates. Since our 'match' is a copy, merge the
-                            // update into the local 'match' so subsequent
-                            // delete uses a structure that deep-equals the
-                            // updated node in 'result'.
-                            if (match.type() ==
-                                typeid(nlohmann::ordered_map<std::string,
-                                                             std::any>)) {
-                                auto& matchMap =
-                                    std::any_cast<nlohmann::ordered_map<
-                                        std::string, std::any>&>(match);
-                                for (const auto& [k, v] : updateMap) {
-                                    matchMap[k] = v;
-                                }
-                            }
-                        }
-
-                        if (delete_expr) {
-                            auto deletions = instance->evaluateInternal(
-                                delete_expr, match, environment);
-                            if (deletions.has_value()) {
-                                auto val = deletions;
-                                if (!Utils::isArray(deletions)) {
-                                    std::vector<std::any> tmp;
-                                    tmp.push_back(deletions);
-                                    deletions = tmp;
-                                }
-                                auto deletionVec = Utils::arrayify(deletions);
-                                std::vector<std::string> deletionList;
-                                for (const auto& del : deletionVec) {
-                                    if (del.type() != typeid(std::string)) {
-                                        throw JException("T2012",
-                                                         delete_expr->position,
-                                                         val);
-                                    }
-                                    deletionList.push_back(
-                                        std::any_cast<std::string>(del));
-                                }
-                                // Apply deletions to the first occurrence of
-                                // match within result
-                                applyDeleteToFirstMatch(result, match,
-                                                        deletionList);
-                            }
+                // Whether an update has added an object of the result to
+                // another one. In jsonata-js that is the same object, so all
+                // copies of it are changed.
+                bool copied = false;
+                // Variables that the pattern has set to objects of the result
+                std::vector<std::string> variables;
+                if (environment) {
+                    for (auto& binding : environment->bindings_) {
+                        if (hasObjectIds(binding.second)) {
+                            variables.push_back(binding.first);
                         }
                     }
                 }
+                // Calls a function with the object in the result that has an
+                // id, if it is still there
+                auto withObject =
+                    [&](uint64_t id,
+                        const std::function<void(Object&)>& function) {
+                        if (copied) {
+                            forEachObject(result, id, function);
+                        } else if (auto* object = findObject(result, id)) {
+                            function(*object);
+                        }
+                    };
+                // Replaces the objects of the result in a value, which can be
+                // from before they were changed, e.g. in a function that the
+                // pattern has defined
+                std::function<void(std::any&)> refresh = [&](std::any& value) {
+                    if (auto* object = std::any_cast<Object>(&value)) {
+                        const Object* current = nullptr;
+                        if (const auto* objectId = Utils::objectId(*object)) {
+                            withObject(objectId->id, [&](Object& found) {
+                                current = &found;
+                            });
+                        }
+                        if (current) {
+                            value = *current;
+                        } else {
+                            for (auto& entry : *object) refresh(entry.second);
+                        }
+                    } else if (auto* items = arrayItems(value)) {
+                        for (auto& item : *items) refresh(item);
+                    }
+                };
+                for (std::any match : matches) {
+                    uint64_t id = 0;
+                    if (const auto* object = std::any_cast<Object>(&match)) {
+                        if (const auto* objectId = Utils::objectId(*object)) {
+                            id = objectId->id;
+                        }
+                    }
+                    // Changes the object in the result, and in what the update
+                    // and delete clauses can refer to
+                    auto change =
+                        [&](const std::function<void(Object&)>& function) {
+                            if (id == 0) return;
+                            withObject(id, function);
+                            forEachObject(match, id, function);
+                            for (const auto& variable : variables) {
+                                forEachObject(environment->bindings_.at(variable),
+                                              id, function);
+                            }
+                        };
+                    // An earlier match can have changed the object
+                    if (id != 0) refresh(match);
+
+                    auto updateValue =
+                        instance->evaluateInternal(update, match, environment);
+                    if (updateValue.has_value()) {
+                        const auto* properties =
+                            std::any_cast<Object>(&updateValue);
+                        if (!properties) {
+                            throw JException("T2011", update->position,
+                                             updateValue);
+                        }
+                        const bool reuses = hasObjectIds(updateValue);
+                        if (reuses) {
+                            refresh(updateValue);
+                            properties = std::any_cast<Object>(&updateValue);
+                        }
+                        change([&](Object& object) {
+                            for (const auto& [key, value] : *properties) {
+                                if (Utils::isObjectId(value)) continue;
+                                object[key] = value;
+                            }
+                        });
+                        copied = copied || reuses;
+                    }
+
+                    if (!delete_expr) continue;
+                    auto deletions = instance->evaluateInternal(
+                        delete_expr, match, environment);
+                    if (!deletions.has_value()) continue;
+                    Utils::JList keys;
+                    if (Utils::isArray(deletions)) {
+                        keys = Utils::arrayify(deletions);
+                    } else {
+                        keys.push_back(deletions);
+                    }
+                    for (const auto& key : keys) {
+                        if (key.type() != typeid(std::string)) {
+                            throw JException("T2012", delete_expr->position,
+                                             deletions);
+                        }
+                    }
+                    change([&](Object& object) {
+                        for (const auto& key : keys) {
+                            auto it = object.find(
+                                std::any_cast<const std::string&>(key));
+                            if (it != object.end() &&
+                                !Utils::isObjectId(it->second)) {
+                                object.erase(it);
+                            }
+                        }
+                    });
+                }
+                Utils::removeObjectIds(result);
             }
 
             return result;
@@ -4120,7 +4173,7 @@ std::any Jsonata::evaluatePartialApplication(
     if (!proc.has_value() && expr->procedure &&
         expr->procedure->type == "path" && !expr->procedure->steps.empty() &&
         environment
-            ->lookup(
+            ->lookupWithIds(
                 std::any_cast<std::string>(expr->procedure->steps[0]->value))
             .has_value()) {
         throw JException(
@@ -4328,7 +4381,7 @@ std::any Jsonata::applyNativeFunction(std::shared_ptr<Parser::Symbol> proc,
     // native function with them, without validating its signature
     Utils::JList args;
     for (const auto& param : proc->nativeParams) {
-        args.push_back(env->lookup(param));
+        args.push_back(env->lookupWithIds(param));
     }
 
     const std::any& native = proc->nativeFunction;

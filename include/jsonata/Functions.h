@@ -60,6 +60,7 @@ class Functions {
     static std::any reverse(const Utils::JList& args);
     static std::any sort(const Utils::JList& args);
     static std::any distinct(const std::any& _arr);
+    static bool isDeepEqual(const std::any& lhs, const std::any& rhs);
 
     // String manipulation functions
     static std::optional<std::string> lowercase(const std::string& str);
@@ -80,7 +81,7 @@ class Functions {
     static std::optional<double> round(double value, int64_t precision = 0);
     static std::optional<double> sqrt(double value);
     static std::optional<double> power(double base, double exponent);
-    static std::optional<std::string> formatBase(double value, int64_t radix = 10);
+    static std::optional<std::string> formatBase(double value, double radix = 10);
 
     // Type checking functions moved to Utils
 

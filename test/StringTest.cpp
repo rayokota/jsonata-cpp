@@ -7,6 +7,8 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 
 namespace jsonata {
 
@@ -764,6 +766,142 @@ TEST_F(StringTest, numberFromString) {
         } catch (const JException& ex) {
             EXPECT_EQ(ex.getError(), "D3030") << text;
         }
+    }
+}
+
+TEST_F(StringTest, nonAsciiInArraysAndObjects) {
+    EXPECT_EQ(Jsonata("$string($)").evaluate(nlohmann::ordered_json::parse(
+                  R"({"größe": ["é", "日本", "😀", "a\n"]})")),
+              "{\"größe\":[\"é\",\"日本\",\"😀\",\"a\\n\"]}");
+    EXPECT_EQ(evalExpr("$string(['é'], true)"), "[\n  \"é\"\n]");
+    EXPECT_EQ(evalExpr("'Customer: ' & {'name': 'Zoë'}"), "Customer: {\"name\":\"Zoë\"}");
+    // Escaping a control character doesn't change the numbers after it
+    EXPECT_EQ(evalExpr(R"($string(['\u0001\u001f', 10, 255]))"), R"(["\u0001\u001f",10,255])");
+}
+
+TEST_F(StringTest, decodeUrl) {
+    auto decode = [](const std::string& function, const std::string& url) {
+        return Jsonata(function + "($)").evaluate(nlohmann::ordered_json(url)).get<std::string>();
+    };
+    // Escapes of the characters that have a meaning in a URL are kept
+    EXPECT_EQ(decode("$decodeUrl", "https://example.com/search?q=AT%26T%20caf%C3%A9&lang=en"),
+              "https://example.com/search?q=AT%26T café&lang=en");
+    const std::string reserved = "%3B%2F%3F%3A%40%26%3D%2B%24%2C%23";
+    EXPECT_EQ(decode("$decodeUrl", reserved), reserved);
+    EXPECT_EQ(decode("$decodeUrl", "%3b%2f"), "%3b%2f");
+    EXPECT_EQ(decode("$decodeUrl", "%2526%25%21%27%28%29%2A"), "%26%!'()*");
+    EXPECT_EQ(decode("$decodeUrl", "%00"), std::string(1, '\0'));
+    EXPECT_EQ(decode("$decodeUrlComponent", reserved), ";/?:@&=+$,#");
+    // A plus sign is not a space
+    EXPECT_EQ(decode("$decodeUrl", "a+b%20c"), "a+b c");
+    EXPECT_EQ(decode("$decodeUrlComponent", "a+b%2Bc"), "a+b+c");
+    // so $encodeUrl doesn't write a space as one, with or without a query
+    EXPECT_EQ(decode("$encodeUrl", "a b+c/é"), "a%20b+c/%C3%A9");
+    EXPECT_EQ(decode("$encodeUrl", "http://x.com/a b?q=c d"), "http://x.com/a%20b?q=c%20d");
+    EXPECT_EQ(evalExpr("$decodeUrl($encodeUrl('a b+c'))"), "a b+c");
+}
+
+TEST_F(StringTest, decodeMalformedUrl) {
+    for (const std::string function : {"$decodeUrl", "$decodeUrlComponent"}) {
+        for (const std::string url :
+             {// not two hex digits
+              "%", "%4", "a%", "%4g", "%g4", "%+5", "% 5", "%0x",
+              // incomplete UTF-8 characters
+              "%C3", "%C3a", "%C3%41", "%C3%2F", "%E0%2F", "%E6%97", "%F0%2F", "%F0%41%41%41",
+              // bytes that can't start a character, and a byte that isn't escaped
+              "%80", "%F8%80%80%80", "%FF", "%C3\u00a9",
+              // overlong forms, a surrogate, and a code point above U+10FFFF
+              "%C0%AF", "%E0%80%80", "%ED%A0%80", "%F4%90%80%80"}) {
+            try {
+                Jsonata(function + "($)").evaluate(nlohmann::ordered_json(url));
+                ADD_FAILURE() << "Expected JException for " << function << " " << url;
+            } catch (const JException& ex) {
+                EXPECT_EQ(ex.getError(), "D3140") << function << " " << url;
+            } catch (const std::exception& ex) {
+                ADD_FAILURE() << function << " " << url << ": " << ex.what();
+            }
+        }
+        EXPECT_EQ(Jsonata(function + "('%C3%A9%e6%97%a5%F0%9F%98%80%F4%8F%BF%BFé')").evaluate(nullptr),
+                  "é日😀\U0010FFFFé");
+    }
+}
+
+TEST_F(StringTest, encodeUrlOfAnyString) {
+    for (const std::string function : {"$encodeUrl", "$encodeUrlComponent"}) {
+        // A surrogate can't be encoded
+        for (const std::string text : {R"('a\udc00')", R"('\ude00b')", "$base64decode('8A==')"}) {
+            try {
+                Jsonata(function + "(" + text + ")").evaluate(nullptr);
+                ADD_FAILURE() << "Expected JException for " << function << " " << text;
+            } catch (const JException& ex) {
+                EXPECT_EQ(ex.getError(), "D3140") << function << " " << text;
+            }
+        }
+        // The first bytes of U+D000 are like those of a surrogate
+        EXPECT_EQ(evalExpr(function + "('\xED\x80\x80')"), "%ED%80%80");
+        EXPECT_EQ(evalExpr(function + R"(('a\u0000b'))"), "a%00b");
+    }
+}
+
+// With the address sanitizer, these fail if a byte after the string is read
+TEST_F(StringTest, incompleteCharacters) {
+    const std::string text(46, 'a');
+    // 46 letters and the first byte of a character of four bytes, which counts
+    // as a character
+    const std::string decoded =
+        "$base64decode('YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYfA=')";
+    EXPECT_EQ(evalExpr("$length(" + decoded + ")"), 47);
+    EXPECT_EQ(evalExpr("$substring(" + decoded + ", 0, 46)"), text);
+    EXPECT_EQ(evalExpr("$substring(" + decoded + ", -3, 2)"), "aa");
+    EXPECT_EQ(evalExpr("$length($substring(" + decoded + ", 46))"), 1);
+    EXPECT_EQ(evalExpr("$length($pad(" + decoded + ", 50))"), 50);
+    EXPECT_EQ(evalExpr("$length($pad('b', -50, " + decoded + "))"), 50);
+    // The bytes after the first one are not skipped
+    EXPECT_EQ(evalExpr("$substring($base64decode('8GFiYw=='), 1)"), "abc");
+    // A length that goes past the end
+    EXPECT_EQ(Jsonata("$substring($, 46, 47)").evaluate(nlohmann::ordered_json(text + "b")), "b");
+    EXPECT_EQ(evalExpr("$substring('é日😀', 1, 3)"), "日😀");
+    // Surrogates are characters
+    EXPECT_EQ(evalExpr(R"($length('a\ude00b'))"), 3);
+
+    for (const std::string expression :
+         std::vector<std::string>{"\xF0", "'" + text + "\xF0", "'" + text + "\xE6\x97", "'\xE9'",
+                                  "/* \xFF */ 1", "'\x80'"}) {
+        try {
+            Jsonata jsonata(expression);
+            ADD_FAILURE() << "Expected JException";
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "S0201");
+        }
+    }
+}
+
+TEST_F(StringTest, formatNumberRounding) {
+    const std::vector<std::tuple<double, std::string, std::string>> cases = {
+        // Halves are rounded to even, as in $round
+        {2.5, "0", "2"}, {3.5, "0", "4"}, {-3.5, "0", "-4"}, {0.5, "0", "0"},
+        {0.125, "0.00", "0.12"}, {2.51, "0", "3"}, {999.5, "#,##0", "1,000"},
+        // The decimal digits count, not the binary value
+        {1.115, "0.00", "1.12"}, {2.345, "0.00", "2.34"}, {0.575, "0.00", "0.58"},
+        {0.125, "0%", "12%"}, {0.0035, "0‰", "4‰"},
+        // 0.575 * 100 is less than 57.5, as in JavaScript
+        {0.575, "0%", "57%"},
+        {0.004, "0.00", "0.00"}, {0.0004, "0.00", "0.00"}, {0, "0.00", "0.00"},
+        {1e21, "0%", "100000000000000000000000%"},
+        {-1e308, "0.00%", "-Infinity%"},
+        {123456789012345680000.0, "0", "123456789012345680000"},
+        // The mantissa of an exponent
+        {0.125, "0.0e0", "1.2e-1"}, {-5.85, "0.0e0", "-5.8e0"}, {9.95, "0.0e0", "1.0e1"},
+        {9999, "00.0e0", "10.0e3"}, {0.995, ".00e0", ".10e1"}, {0, "0.0e0", "0.0e0"},
+        {5e-324, "0.0e0", "5.0e-324"},
+        // Powers of two, where the nearest decimal with the fewest digits reads
+        // back as another number
+        {0x1p-24, "0.000000000000000e0", "5.960464477539063e-8"},
+        {0x1p89, "0.00", "618970019642690200000000000.00"}};
+    for (const auto& [value, picture, expected] : cases) {
+        const nlohmann::ordered_json input = {{"v", value}, {"p", picture}};
+        EXPECT_EQ(Jsonata("$formatNumber(v, p)").evaluate(input), expected)
+            << value << " " << picture;
     }
 }
 

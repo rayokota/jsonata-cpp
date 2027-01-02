@@ -153,7 +153,7 @@ class Functions {
     static std::optional<std::string> encodeUrl(const std::string& str);
     static std::optional<std::string> decodeUrl(const std::string& str);
 
-    // Helper function for URL validation (ported from Java Utils.checkUrl)
+    // Throws D3140 for a string that can't be encoded in a URL
     static void checkUrl(const std::string& str,
                          const std::string& functionName);
 

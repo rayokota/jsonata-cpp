@@ -187,12 +187,12 @@ TEST(TransformTest, functionDefinedInPattern) {
 // The entry with the id can't be looked up or deleted by its key
 TEST(TransformTest, keyOfTheId) {
     const auto input = ordered_json::parse(R"({"y": {"p": 1}})");
-    // The functions of jsonata-js don't decode this
-    EXPECT_EQ(eval("$ ~> |$exists($lookup($, $decodeUrl('%FFid'))) ? y"
+    // This is "\xFFid", which is not valid UTF-8
+    EXPECT_EQ(eval("$ ~> |$exists($lookup($, $base64decode('/2lk'))) ? y"
                    "|{'q': 1}|",
                    input),
               input);
-    EXPECT_EQ(eval("$ ~> |[y, y]|{'p': p + 1}, $decodeUrl('%FFid')|", input)
+    EXPECT_EQ(eval("$ ~> |[y, y]|{'p': p + 1}, $base64decode('/2lk')|", input)
                   .dump(),
               R"({"y":{"p":3}})");
 }

@@ -31,14 +31,19 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <regex>
 #include <set>
 #include <sstream>
+#include <tuple>
+#include <utility>
 #include "ClassicLocale.h"
+#include "Utf8Characters.h"
 
 namespace jsonata {
 
@@ -294,8 +299,7 @@ void Functions::validateInput(const std::any& arg) {
 // Helper function to count Unicode codepoints in a UTF-8 string
 // Matches Java's str.codePointCount(0, str.length()) logic exactly
 int64_t Functions::getUnicodeLength(const std::string& str) {
-    // Count Unicode code points in UTF-8 string using utfcpp
-    return static_cast<int64_t>(utf8::unchecked::distance(str.begin(), str.end()));
+    return utf8Count(str);
 }
 
 std::optional<int64_t> Functions::length(const std::any& arg) {
@@ -2661,9 +2665,13 @@ void Functions::quoteString(std::ostringstream& os, const std::string& str) {
                 os << "\\t";
                 break;
             default:
-                if (c < 0x20) {
-                    os << "\\u" << std::hex << std::setw(4) << std::setfill('0')
-                       << static_cast<int64_t>(c);
+                // char can be signed, and then the bytes of a non-ASCII
+                // character are negative
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    // Not with std::hex, which would stay set for the numbers
+                    // that follow
+                    constexpr char hexDigits[] = "0123456789abcdef";
+                    os << "\\u00" << hexDigits[c >> 4] << hexDigits[c & 0xf];
                 } else {
                     os << c;
                 }
@@ -2685,8 +2693,7 @@ std::optional<std::string> Functions::substring(const std::string& str,
     // Port exact Java logic from Functions.substr(), using utfcpp for
     // codepoints
     int64_t origLen = static_cast<int64_t>(str.length());
-    int64_t strLen =
-        static_cast<int64_t>(utf8::unchecked::distance(str.begin(), str.end()));
+    int64_t strLen = utf8Count(str);
 
     // Java: if (start >= strLen) return "";
     if (start >= strLen) {
@@ -2698,13 +2705,8 @@ std::optional<std::string> Functions::substring(const std::string& str,
     int64_t actualStart =
         start >= 0 ? start : ((strLen + start) < 0 ? 0 : strLen + start);
 
-    // Convert codepoint offset to byte offset with utfcpp
-    int64_t byteStart = 0;
-    {
-        auto it = str.begin();
-        utf8::unchecked::advance(it, actualStart);
-        byteStart = static_cast<int64_t>(std::distance(str.begin(), it));
-    }
+    // Convert codepoint offset to byte offset
+    int64_t byteStart = static_cast<int64_t>(utf8Advance(str, 0, actualStart));
 
     // Java: if (start < 0) start = 0;
     if (byteStart < 0) {
@@ -2728,21 +2730,9 @@ std::optional<std::string> Functions::substring(const std::string& str,
         length = strLen;
     }
 
-    // Convert length from codepoints to bytes using utfcpp
-    int64_t byteLength = 0;
-    {
-        auto it = str.begin();
-        std::advance(it, byteStart);
-        auto endIt = it;
-        utf8::unchecked::advance(endIt, length.value());
-        byteLength = static_cast<int64_t>(std::distance(it, endIt));
-    }
-
     // Java: int end = start + length; if (end > origLen) end = origLen;
-    int64_t end = byteStart + byteLength;
-    if (end > origLen) {
-        end = origLen;
-    }
+    int64_t end = static_cast<int64_t>(
+        utf8Advance(str, static_cast<size_t>(byteStart), length.value()));
 
     // Java: return strData.substring(start, end);
     return str.substr(byteStart, end - byteStart);
@@ -3195,6 +3185,80 @@ std::optional<std::string> Functions::pad(const std::string& str, int64_t width,
 
 // Helper function to format number with pattern following Java DecimalFormat
 // logic
+// The shortest decimal digits that read back as the same number, without
+// trailing zeros. The number is 0.DIGITS * 10^exponent.
+struct DecimalDigits {
+    std::string digits;
+    int64_t exponent = 0;
+};
+
+static DecimalDigits toDecimalDigits(double value) {
+    DecimalDigits result;
+    if (value == 0) return result;
+    // Up to 15 digits are always kept, except in subnormal numbers
+    const int minDigits = value < std::numeric_limits<double>::min() ? 1 : 15;
+    for (int count = minDigits; count <= 17 && result.digits.empty(); count++) {
+        ClassicOStringStream oss;
+        oss << std::scientific << std::setprecision(count - 1) << value;
+        std::string digits = oss.str();
+        const size_t ePos = digits.find('e');
+        const int64_t scale = std::stoll(digits.substr(ePos + 1)) - (count - 1);
+        digits.resize(ePos);
+        if (count > 1) digits.erase(1, 1);  // the decimal point
+        const int64_t nearest = std::stoll(digits);
+        // The numbers below a power of two are closer to it than those above.
+        // So the nearest decimal can be too far below it to read back as the
+        // same number, while the next decimal above does.
+        for (const int64_t candidate : {nearest, nearest + 1}) {
+            digits = std::to_string(candidate);
+            const std::string text = digits + "e" + std::to_string(scale);
+            if (classicStrtod(text.c_str(), nullptr) == value) {
+                result.digits = digits;
+                result.exponent = scale + static_cast<int64_t>(digits.length());
+                break;
+            }
+        }
+    }
+    result.digits.erase(result.digits.find_last_not_of('0') + 1);
+    return result;
+}
+
+// Rounds to a number of decimal places, with halves to the even digit. Returns
+// the integer part, which is "0" for a number below 1, and the decimal places.
+static std::pair<std::string, std::string> roundHalfEven(
+    const DecimalDigits& value, int64_t places) {
+    const std::string& digits = value.digits;
+    const int64_t length = static_cast<int64_t>(digits.length());
+    const int64_t kept = value.exponent + places;
+    std::string result;
+    if (kept >= length) {
+        result = digits;
+        // Zero has no digits, and its exponent is 0
+        result.append(static_cast<size_t>(kept - length), '0');
+    } else if (kept >= 0) {
+        result = digits.substr(0, static_cast<size_t>(kept));
+        const char next = digits[static_cast<size_t>(kept)];
+        // There are no trailing zeros, so any further digit is more than a half
+        const bool isHalf = next == '5' && kept + 1 == length;
+        const bool isOdd = kept > 0 && (result.back() - '0') % 2 == 1;
+        if (isHalf ? isOdd : next >= '5') {
+            size_t i = result.length();
+            while (i > 0 && result[i - 1] == '9') result[--i] = '0';
+            if (i > 0) {
+                result[i - 1]++;
+            } else {
+                result.insert(0, 1, '1');
+            }
+        }
+    }
+    const size_t decimals = static_cast<size_t>(places);
+    if (result.length() <= decimals) {
+        result.insert(0, decimals + 1 - result.length(), '0');
+    }
+    const size_t point = result.length() - decimals;
+    return {result.substr(0, point), result.substr(point)};
+}
+
 std::string Functions::formatNumberWithPattern(double value,
                                                const std::string& pattern,
                                                const FormatSymbols& symbols) {
@@ -3388,103 +3452,41 @@ std::string Functions::formatNumberWithPattern(double value,
         oss << symbols.minusSign;
     }
 
-    // Round the value to the required precision
-    double multiplier = std::pow(10.0, maxFractionalDigits);
-    double rounded = std::round(value * multiplier) / multiplier;
-    if (std::abs(value * multiplier) >= 0x1p53) {
-        // The number has no more digits than that, and rounding it could only
-        // change it
-        rounded = value;
+    // The percent or per-mille multiplier can overflow
+    if (std::isinf(value)) {
+        return prefix + oss.str() + symbols.infinity + suffix;
     }
 
-    // Split into integer and fractional parts - handle large numbers properly
-    int64_t integerValue;
-    double fractionalValue;
+    // Round the decimal digits of the number, as its binary value can be on the
+    // other side of a half
+    auto [intStr, fracStr] =
+        roundHalfEven(toDecimalDigits(value), maxFractionalDigits);
 
-    // Check if the number is too large for long long
-    if (rounded >= static_cast<double>(LLONG_MAX) ||
-        rounded < static_cast<double>(LLONG_MIN)) {
-        // For very large numbers, format as string
-        ClassicOStringStream tempOss;
-        tempOss << std::fixed << std::setprecision(0) << std::floor(rounded);
-        std::string intStr = tempOss.str();
-        fractionalValue = rounded - std::floor(rounded);
-
-        // Apply minimum integer digits (zero padding)
-        while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
-            intStr = "0" + intStr;
-        }
-
-        // Apply grouping if needed
-        if (hasGrouping &&
-            static_cast<int64_t>(intStr.length()) > groupingInterval) {
-            std::string grouped;
-            int64_t count = 0;
-            for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
-                if (count > 0 && count % groupingInterval == 0) {
-                    grouped = symbols.groupingSeparator + grouped;
-                }
-                grouped = intStr[static_cast<size_t>(i)] + grouped;
-                count++;
-            }
-            intStr = grouped;
-        }
-
-        oss << intStr;
-    } else {
-        integerValue = static_cast<int64_t>(rounded);
-        fractionalValue = rounded - integerValue;
-
-        // Format integer part with padding and grouping
-        std::string intStr = std::to_string(integerValue);
-
-        // Apply minimum integer digits (zero padding)
-        while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
-            intStr = "0" + intStr;
-        }
-
-        // Apply grouping if needed
-        if (hasGrouping &&
-            static_cast<int64_t>(intStr.length()) > groupingInterval) {
-            std::string grouped;
-            int64_t count = 0;
-            for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
-                if (count > 0 && count % groupingInterval == 0) {
-                    grouped = symbols.groupingSeparator + grouped;
-                }
-                grouped = intStr[static_cast<size_t>(i)] + grouped;
-                count++;
-            }
-            intStr = grouped;
-        }
-
-        oss << intStr;
+    // Apply minimum integer digits (zero padding)
+    while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
+        intStr = "0" + intStr;
     }
+
+    // Apply grouping if needed
+    if (hasGrouping &&
+        static_cast<int64_t>(intStr.length()) > groupingInterval) {
+        std::string grouped;
+        int64_t count = 0;
+        for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
+            if (count > 0 && count % groupingInterval == 0) {
+                grouped = symbols.groupingSeparator + grouped;
+            }
+            grouped = intStr[static_cast<size_t>(i)] + grouped;
+            count++;
+        }
+        intStr = grouped;
+    }
+
+    oss << intStr;
 
     // Format fractional part
     if (maxFractionalDigits > 0) {
         oss << symbols.decimalSeparator;
-
-        // Get fractional digits
-        std::string fracStr = "";
-        if (fractionalValue > 0) {
-            ClassicOStringStream fracOss;
-            fracOss << std::fixed << std::setprecision(maxFractionalDigits)
-                    << fractionalValue;
-            std::string fracFull = fracOss.str();
-            size_t dotPos = fracFull.find('.');
-            if (dotPos != std::string::npos && dotPos + 1 < fracFull.length()) {
-                fracStr = fracFull.substr(dotPos + 1);
-            }
-        }
-
-        // Pad or truncate to required length
-        while (fracStr.length() < static_cast<size_t>(maxFractionalDigits)) {
-            fracStr += "0";
-        }
-        if (fracStr.length() > static_cast<size_t>(maxFractionalDigits)) {
-            fracStr = fracStr.substr(0, maxFractionalDigits);
-        }
 
         // Remove trailing zeros if they're optional
         while (fracStr.length() > static_cast<size_t>(minFractionalDigits) &&
@@ -3610,43 +3612,25 @@ std::string Functions::formatScientificNotation(double value,
     // Count minimum exponent digits
     int64_t minExponentDigits = exponentPart.length();
 
-    // Calculate exponent and adjust mantissa for required integer digits
+    // Choose the exponent that leaves the required number of integer digits in
+    // the mantissa. For patterns like ".00e0" the mantissa is between 0.1 and 1.
+    DecimalDigits mantissa = toDecimalDigits(value);
     int64_t exponent = 0;
     if (value != 0) {
-        // Java DecimalFormat adjusts exponent so mantissa has exactly the
-        // number of integer digits specified
-        exponent = static_cast<int64_t>(std::floor(std::log10(std::abs(value))));
-
-        if (integerDigits == 0) {
-            // For patterns like ".00e0", we want to keep the fractional part
-            // Adjust so that the number is between 0.1 and 1.0
-            exponent = exponent + 1;  // Add 1 to shift decimal point right
-            value /= std::pow(10.0, exponent);
-        } else {
-            // Normal case - adjust exponent to get desired number of integer
-            // digits
-            exponent = exponent - (integerDigits - 1);
-            value /= std::pow(10.0, exponent);
-        }
+        exponent = mantissa.exponent - integerDigits;
+        mantissa.exponent = integerDigits;
     }
 
     // Round mantissa to required precision
-    double multiplier = std::pow(10.0, fractionalDigits);
-    value = std::round(value * multiplier) / multiplier;
+    auto [intStr, fracStr] = roundHalfEven(mantissa, fractionalDigits);
 
-    // Adjust if rounding caused overflow
-    if (integerDigits > 0) {
-        double upperLimit = std::pow(10.0, integerDigits);
-        if (value >= upperLimit) {
-            value /= 10.0;
-            exponent++;
-        }
-    } else {
-        // For fractional-only patterns, ensure value < 1.0
-        if (value >= 1.0) {
-            value /= 10.0;
-            exponent++;
-        }
+    // Adjust if rounding added a digit, as in 9.99 -> 10.0
+    if (value != 0 && (integerDigits > 0
+                           ? static_cast<int64_t>(intStr.length()) > integerDigits
+                           : intStr != "0")) {
+        mantissa.exponent--;
+        exponent++;
+        std::tie(intStr, fracStr) = roundHalfEven(mantissa, fractionalDigits);
     }
 
     ClassicOStringStream oss;
@@ -3658,22 +3642,10 @@ std::string Functions::formatScientificNotation(double value,
     // Format mantissa with required precision
     if (integerDigits == 0) {
         // For patterns like ".00e0", format fractional part only
-        ClassicOStringStream fracOss;
-        fracOss << std::fixed << std::setprecision(fractionalDigits) << value;
-        std::string valueStr = fracOss.str();
-
-        // Find decimal position and extract fractional part
-        size_t dotPos = valueStr.find('.');
-        if (dotPos != std::string::npos && dotPos + 1 < valueStr.length()) {
-            std::string fracPart = valueStr.substr(dotPos + 1);
-            oss << symbols.decimalSeparator << fracPart;
-        } else {
-            // No decimal part, but pattern requires it
-            std::string zeros(fractionalDigits, '0');
-            oss << symbols.decimalSeparator << zeros;
-        }
+        oss << symbols.decimalSeparator << fracStr;
     } else {
-        oss << std::fixed << std::setprecision(fractionalDigits) << value;
+        oss << intStr;
+        if (fractionalDigits > 0) oss << symbols.decimalSeparator << fracStr;
     }
 
     // Replace standard digits with custom zero-digit if specified
@@ -4319,25 +4291,12 @@ std::optional<std::string> Functions::base64decode(const std::string& str) {
     return result;
 }
 
-// Helper function to check for malformed URLs (ported from Java Utils.checkUrl)
+// Throws D3140 for a string that can't be encoded, such as one with a surrogate
 void Functions::checkUrl(const std::string& str,
                          const std::string& functionName) {
-    // Check for empty strings or strings with null bytes - these indicate
-    // malformed input
-    if (str.empty() || str.find('\0') != std::string::npos) {
-        throw JException("D3140", 0, functionName);
-    }
-
-    // Check for UTF-8 encoded high surrogates (U+D800-U+DBFF)
-    // \uD800 in UTF-8 is: 0xED 0xA0 0x80
-    // High surrogates U+D800-U+DBFF become 0xED 0xA0-0xAF 0x80-0xBF in UTF-8
-    for (size_t i = 0; i + 1 < str.length(); i++) {
-        if (static_cast<unsigned char>(str[i]) == 0xED &&
-            static_cast<unsigned char>(str[i + 1]) >= 0xA0 &&
-            static_cast<unsigned char>(str[i + 1]) <= 0xAF) {
-            // Found a high surrogate - this is malformed for URL processing
-            throw JException("D3140", static_cast<int64_t>(i), functionName);
-        }
+    const size_t invalid = utf8::find_invalid(str);
+    if (invalid != std::string::npos) {
+        throw JException("D3140", static_cast<int64_t>(invalid), functionName);
     }
 }
 
@@ -4495,94 +4454,74 @@ std::optional<std::string> Functions::encodeUrlComponent(
     return encoded;
 }
 
+// Decodes like decodeURI (keepReserved) or decodeURIComponent of JavaScript
+static std::string decodeURI(const std::string& str,
+                             const std::string& functionName,
+                             bool keepReserved) {
+    std::string result;
+    size_t pos = 0;
+
+    auto malformed = [&]() {
+        return JException("D3140", static_cast<int64_t>(pos), functionName);
+    };
+    auto hexDigit = [&](size_t i) {
+        const char c = i < str.length() ? str[i] : '\0';
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        throw malformed();
+    };
+    // Reads an escape such as %2F
+    auto readByte = [&]() {
+        if (pos >= str.length() || str[pos] != '%') throw malformed();
+        const int byte = hexDigit(pos + 1) * 16 + hexDigit(pos + 2);
+        pos += 3;
+        return byte;
+    };
+
+    while (pos < str.length()) {
+        if (str[pos] != '%') {
+            result += str[pos++];
+            continue;
+        }
+
+        const size_t start = pos;
+        const int first = readByte();
+        if (first < 0x80) {
+            // Escapes of the characters that have a meaning in a URL are kept
+            if (keepReserved && first != 0 &&
+                std::strchr(";/?:@&=+$,#", first)) {
+                result += str.substr(start, 3);
+            } else {
+                result += static_cast<char>(first);
+            }
+            continue;
+        }
+
+        // All the bytes of a UTF-8 character have to be escaped
+        const int length = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : 2;
+        std::string character(1, static_cast<char>(first));
+        for (int i = 1; i < length; i++) {
+            character += static_cast<char>(readByte());
+        }
+        if (!utf8::is_valid(character)) {
+            pos = start;
+            throw malformed();
+        }
+        result += character;
+    }
+
+    return result;
+}
+
 std::optional<std::string> Functions::decodeUrlComponent(
     const std::string& str) {
-    // Match Java reference implementation exactly
     if (str.empty()) {
         // Return null for empty input as per Java implementation
         return std::nullopt;
     }
 
-    std::string result;
-    try {
-        for (size_t i = 0; i < str.length(); ++i) {
-            if (str[i] == '%') {
-                if (i + 2 >= str.length()) {
-                    // Incomplete percent encoding - malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                try {
-                    int64_t value = std::stoi(str.substr(i + 1, 2), nullptr, 16);
-                    result += static_cast<char>(value);
-                    i += 2;
-                } catch (...) {
-                    // Invalid hex sequence - this is malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-            } else if (str[i] == '+') {
-                result += ' ';
-            } else {
-                result += str[i];
-            }
-        }
-
-        // Simple validation: check for incomplete UTF-8 sequences only for
-        // specific patterns The test case '%E0%A4%A' translates to bytes [0xE0,
-        // 0xA4, ?] which starts a 3-byte UTF-8 sequence but is missing the
-        // third byte, making it malformed.
-        for (size_t i = 0; i < result.length(); ++i) {
-            unsigned char c = static_cast<unsigned char>(result[i]);
-            if (c >= 0xE0 && c <= 0xEF) {
-                // 3-byte UTF-8 sequence start
-                if (i + 2 >= result.length()) {
-                    // Incomplete 3-byte sequence - this is the specific case we
-                    // need to catch
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                unsigned char c1 = static_cast<unsigned char>(result[i + 1]);
-                unsigned char c2 = static_cast<unsigned char>(result[i + 2]);
-                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) {
-                    // Invalid continuation bytes
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 2;  // Skip the continuation bytes we just validated
-            } else if (c >= 0xF0 && c <= 0xF7) {
-                // 4-byte UTF-8 sequence start
-                if (i + 3 >= result.length()) {
-                    // Incomplete 4-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 3;  // Skip continuation bytes
-            } else if (c >= 0xC0 && c <= 0xDF) {
-                // 2-byte UTF-8 sequence start
-                if (i + 1 >= result.length()) {
-                    // Incomplete 2-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 1;  // Skip continuation byte
-            } else if (c >= 0x80 && c <= 0xBF) {
-                // Unexpected continuation byte (not preceded by valid start
-                // byte)
-                throw JException("D3140", static_cast<int64_t>(i),
-                                 std::string("decodeUrlComponent"));
-            }
-        }
-
-    } catch (const JException&) {
-        // Re-throw JException as-is
-        throw;
-    } catch (...) {
-        // Any other decoding error should be treated as malformed URL
-        throw JException("D3140", 0, std::string("decodeUrlComponent"));
-    }
-
-    return result;
+    return decodeURI(str, "decodeUrlComponent", false);
 }
 
 std::optional<std::string> Functions::encodeUrl(const std::string& str) {
@@ -4595,115 +4534,16 @@ std::optional<std::string> Functions::encodeUrl(const std::string& str) {
     // Java: Utils.checkUrl(str);
     checkUrl(str, "encodeUrl");
 
-    // Java logic: try to parse as URL and encode only query part
-    try {
-        // Simple URL parsing to find query part
-        size_t queryStart = str.find('?');
-        if (queryStart != std::string::npos) {
-            // Found query parameter - encode only the query part
-            std::string beforeQuery =
-                str.substr(0, queryStart + 1);  // Include the '?'
-            std::string query = str.substr(queryStart + 1);
-
-            // Java: return strResult + encodeURI(query);
-            return beforeQuery + encodeURI(query);
-        }
-    } catch (...) {
-        // Java: ignore and return default
-    }
-
-    // Java: return URLEncoder.encode(str, StandardCharsets.UTF_8);
-    return urlEncode(str);
+    return encodeURI(str);
 }
 
 std::optional<std::string> Functions::decodeUrl(const std::string& str) {
-    // Match Java reference implementation exactly - same logic as
-    // decodeUrlComponent
     if (str.empty()) {
         // Return null for empty input as per Java implementation
         return std::nullopt;
     }
 
-    std::string result;
-    try {
-        for (size_t i = 0; i < str.length(); ++i) {
-            if (str[i] == '%') {
-                if (i + 2 >= str.length()) {
-                    // Incomplete percent encoding - malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                try {
-                    int64_t value = std::stoi(str.substr(i + 1, 2), nullptr, 16);
-                    result += static_cast<char>(value);
-                    i += 2;
-                } catch (...) {
-                    // Invalid hex sequence - this is malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-            } else if (str[i] == '+') {
-                result += ' ';
-            } else {
-                result += str[i];
-            }
-        }
-
-        // Simple validation: check for incomplete UTF-8 sequences only for
-        // specific patterns The test case '%E0%A4%A' translates to bytes [0xE0,
-        // 0xA4, ?] which starts a 3-byte UTF-8 sequence but is missing the
-        // third byte, making it malformed.
-        for (size_t i = 0; i < result.length(); ++i) {
-            unsigned char c = static_cast<unsigned char>(result[i]);
-            if (c >= 0xE0 && c <= 0xEF) {
-                // 3-byte UTF-8 sequence start
-                if (i + 2 >= result.length()) {
-                    // Incomplete 3-byte sequence - this is the specific case we
-                    // need to catch
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                unsigned char c1 = static_cast<unsigned char>(result[i + 1]);
-                unsigned char c2 = static_cast<unsigned char>(result[i + 2]);
-                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) {
-                    // Invalid continuation bytes
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 2;  // Skip the continuation bytes we just validated
-            } else if (c >= 0xF0 && c <= 0xF7) {
-                // 4-byte UTF-8 sequence start
-                if (i + 3 >= result.length()) {
-                    // Incomplete 4-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 3;  // Skip continuation bytes
-            } else if (c >= 0xC0 && c <= 0xDF) {
-                // 2-byte UTF-8 sequence start
-                if (i + 1 >= result.length()) {
-                    // Incomplete 2-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 1;  // Skip continuation byte
-            } else if (c >= 0x80 && c <= 0xBF) {
-                // Unexpected continuation byte (not preceded by valid start
-                // byte)
-                throw JException("D3140", static_cast<int64_t>(i),
-                                 std::string("decodeUrl"));
-            }
-        }
-
-    } catch (const JException&) {
-        // Re-throw JException as-is
-        throw;
-    } catch (...) {
-        // Any other decoding error should be treated as malformed URL
-        throw JException("D3140", 0, std::string("decodeUrl"));
-    }
-
-    return result;
+    return decodeURI(str, "decodeUrl", true);
 }
 
 std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,
@@ -5133,24 +4973,9 @@ std::string Functions::substr(const std::string& str, int64_t start, int64_t len
         length = strLen;
     }
 
-    // Convert Unicode codepoint positions to byte positions using utfcpp
-    size_t byteStart = 0;
-    {
-        auto it = str.begin();
-        int64_t remaining = std::min(start, strLen);
-        utf8::unchecked::advance(it, remaining);
-        byteStart = static_cast<size_t>(std::distance(str.begin(), it));
-    }
-
-    // Find byte position for end (start + length codepoints)
-    size_t byteEnd = byteStart;
-    {
-        auto it = str.begin();
-        std::advance(it, static_cast<int64_t>(byteStart));
-        int64_t target = std::min(length, strLen - start);
-        utf8::unchecked::advance(it, target);
-        byteEnd = static_cast<size_t>(std::distance(str.begin(), it));
-    }
+    // Convert Unicode codepoint positions to byte positions
+    const size_t byteStart = utf8Advance(str, 0, start);
+    const size_t byteEnd = utf8Advance(str, byteStart, length);
 
     return str.substr(byteStart, byteEnd - byteStart);
 }

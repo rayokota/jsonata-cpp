@@ -390,22 +390,6 @@ Utils::JList Utils::arrayify(const std::any& value) {
     return result;
 }
 
-void Utils::checkUrl(const std::string& str) {
-    bool isHigh = false;
-    for (size_t i = 0; i < str.length(); i++) {
-        bool wasHigh = isHigh;
-        char16_t ch = static_cast<char16_t>(str[i]);
-        isHigh = (ch >= 0xD800 && ch <= 0xDBFF);  // High surrogate range
-
-        if (wasHigh && isHigh) {
-            throw JException("Malformed URL", static_cast<int64_t>(i));
-        }
-    }
-    if (isHigh) {
-        throw JException("Malformed URL", 0);
-    }
-}
-
 std::any Utils::convertValue(const std::any& val) {
     // Java reference: return val != Jsonata.NULL_VALUE ? val : null;
     if (isNullValue(val)) {
@@ -507,68 +491,6 @@ void Utils::convertNullsList(std::any& res) {
 void Utils::recurse(std::any& val) {
     convertNullsMap(val);
     convertNullsList(val);
-}
-
-void Utils::quote(const std::string& string, std::ostringstream& w) {
-    // Note: This is a simplified implementation that handles ASCII characters.
-    // For full Unicode support matching Java's behavior, we would need proper
-    // UTF-8/UTF-16 handling.
-
-    char b = 0;
-    char c = 0;
-
-    for (size_t i = 0; i < string.length(); i++) {
-        b = c;
-        c = string[i];
-
-        switch (c) {
-            case '\\':
-            case '"':
-                w << '\\' << c;
-                break;
-            case '\b':
-                w << "\\b";
-                break;
-            case '\t':
-                w << "\\t";
-                break;
-            case '\n':
-                w << "\\n";
-                break;
-            case '\f':
-                w << "\\f";
-                break;
-            case '\r':
-                w << "\\r";
-                break;
-            default: {
-                unsigned char uc = static_cast<unsigned char>(c);
-                // Match Java logic: c < ' ' || (c >= '\u0080' && c < '\u00a0')
-                // || (c >= '\u2000' && c < '\u2100') For ASCII chars (0-127),
-                // check the first two conditions
-                if (c < ' ' || (uc >= 0x80 && uc < 0xa0)) {
-                    w << "\\u";
-                    ClassicOStringStream hex;
-                    hex << std::hex << std::uppercase
-                        << static_cast<uint32_t>(uc);
-                    std::string hhhh = hex.str();
-                    // Pad with zeros to 4 digits
-                    size_t hlen = hhhh.length();
-                    size_t zeros = (hlen < 4 ? 4 - hlen : 0);
-                    for (size_t j = 0; j < zeros; ++j) {
-                        w << '0';
-                    }
-                    w << hhhh;
-                } else {
-                    // For UTF-8 multi-byte sequences and characters >= 0x2000,
-                    // proper Unicode handling would be needed here.
-                    // For now, output as-is for basic functionality.
-                    w << c;
-                }
-                break;
-            }
-        }
-    }
 }
 
 // JList method implementations

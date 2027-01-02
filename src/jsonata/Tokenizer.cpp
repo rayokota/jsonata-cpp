@@ -29,6 +29,7 @@
 #include "jsonata/JException.h"
 #include "jsonata/Utils.h"
 #include "ClassicLocale.h"
+#include "Utf8Characters.h"
 
 namespace jsonata {
 
@@ -59,7 +60,12 @@ Tokenizer::Tokenizer(const std::string& path, RegexEngine regexEngine)
     // Pre-compute codepoints and byte offsets for O(1) charAt access
     auto it = path_.begin();
     while (it != path_.end()) {
-        byte_offsets_.push_back(static_cast<size_t>(it - path_.begin()));
+        const size_t offset = static_cast<size_t>(it - path_.begin());
+        if (utf8CharacterLength(path_, offset) == 0) {
+            throw JException("S0201", static_cast<int64_t>(codepoints_.size()),
+                             std::string("invalid UTF-8"));
+        }
+        byte_offsets_.push_back(offset);
         codepoints_.push_back(static_cast<int32_t>(utf8::unchecked::next(it)));
     }
     // Store sentinel byte offset for end-of-string

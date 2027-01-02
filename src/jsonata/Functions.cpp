@@ -43,6 +43,7 @@
 #include <tuple>
 #include <utility>
 #include "ClassicLocale.h"
+#include "Utf8Characters.h"
 
 namespace jsonata {
 
@@ -298,8 +299,7 @@ void Functions::validateInput(const std::any& arg) {
 // Helper function to count Unicode codepoints in a UTF-8 string
 // Matches Java's str.codePointCount(0, str.length()) logic exactly
 int64_t Functions::getUnicodeLength(const std::string& str) {
-    // Count Unicode code points in UTF-8 string using utfcpp
-    return static_cast<int64_t>(utf8::unchecked::distance(str.begin(), str.end()));
+    return utf8Count(str);
 }
 
 std::optional<int64_t> Functions::length(const std::any& arg) {
@@ -2693,8 +2693,7 @@ std::optional<std::string> Functions::substring(const std::string& str,
     // Port exact Java logic from Functions.substr(), using utfcpp for
     // codepoints
     int64_t origLen = static_cast<int64_t>(str.length());
-    int64_t strLen =
-        static_cast<int64_t>(utf8::unchecked::distance(str.begin(), str.end()));
+    int64_t strLen = utf8Count(str);
 
     // Java: if (start >= strLen) return "";
     if (start >= strLen) {
@@ -2706,13 +2705,8 @@ std::optional<std::string> Functions::substring(const std::string& str,
     int64_t actualStart =
         start >= 0 ? start : ((strLen + start) < 0 ? 0 : strLen + start);
 
-    // Convert codepoint offset to byte offset with utfcpp
-    int64_t byteStart = 0;
-    {
-        auto it = str.begin();
-        utf8::unchecked::advance(it, actualStart);
-        byteStart = static_cast<int64_t>(std::distance(str.begin(), it));
-    }
+    // Convert codepoint offset to byte offset
+    int64_t byteStart = static_cast<int64_t>(utf8Advance(str, 0, actualStart));
 
     // Java: if (start < 0) start = 0;
     if (byteStart < 0) {
@@ -2736,21 +2730,9 @@ std::optional<std::string> Functions::substring(const std::string& str,
         length = strLen;
     }
 
-    // Convert length from codepoints to bytes using utfcpp
-    int64_t byteLength = 0;
-    {
-        auto it = str.begin();
-        std::advance(it, byteStart);
-        auto endIt = it;
-        utf8::unchecked::advance(endIt, length.value());
-        byteLength = static_cast<int64_t>(std::distance(it, endIt));
-    }
-
     // Java: int end = start + length; if (end > origLen) end = origLen;
-    int64_t end = byteStart + byteLength;
-    if (end > origLen) {
-        end = origLen;
-    }
+    int64_t end = static_cast<int64_t>(
+        utf8Advance(str, static_cast<size_t>(byteStart), length.value()));
 
     // Java: return strData.substring(start, end);
     return str.substr(byteStart, end - byteStart);
@@ -4309,25 +4291,12 @@ std::optional<std::string> Functions::base64decode(const std::string& str) {
     return result;
 }
 
-// Helper function to check for malformed URLs (ported from Java Utils.checkUrl)
+// Throws D3140 for a string that can't be encoded, such as one with a surrogate
 void Functions::checkUrl(const std::string& str,
                          const std::string& functionName) {
-    // Check for empty strings or strings with null bytes - these indicate
-    // malformed input
-    if (str.empty() || str.find('\0') != std::string::npos) {
-        throw JException("D3140", 0, functionName);
-    }
-
-    // Check for UTF-8 encoded high surrogates (U+D800-U+DBFF)
-    // \uD800 in UTF-8 is: 0xED 0xA0 0x80
-    // High surrogates U+D800-U+DBFF become 0xED 0xA0-0xAF 0x80-0xBF in UTF-8
-    for (size_t i = 0; i + 1 < str.length(); i++) {
-        if (static_cast<unsigned char>(str[i]) == 0xED &&
-            static_cast<unsigned char>(str[i + 1]) >= 0xA0 &&
-            static_cast<unsigned char>(str[i + 1]) <= 0xAF) {
-            // Found a high surrogate - this is malformed for URL processing
-            throw JException("D3140", static_cast<int64_t>(i), functionName);
-        }
+    const size_t invalid = utf8::find_invalid(str);
+    if (invalid != std::string::npos) {
+        throw JException("D3140", static_cast<int64_t>(invalid), functionName);
     }
 }
 
@@ -5004,24 +4973,9 @@ std::string Functions::substr(const std::string& str, int64_t start, int64_t len
         length = strLen;
     }
 
-    // Convert Unicode codepoint positions to byte positions using utfcpp
-    size_t byteStart = 0;
-    {
-        auto it = str.begin();
-        int64_t remaining = std::min(start, strLen);
-        utf8::unchecked::advance(it, remaining);
-        byteStart = static_cast<size_t>(std::distance(str.begin(), it));
-    }
-
-    // Find byte position for end (start + length codepoints)
-    size_t byteEnd = byteStart;
-    {
-        auto it = str.begin();
-        std::advance(it, static_cast<int64_t>(byteStart));
-        int64_t target = std::min(length, strLen - start);
-        utf8::unchecked::advance(it, target);
-        byteEnd = static_cast<size_t>(std::distance(str.begin(), it));
-    }
+    // Convert Unicode codepoint positions to byte positions
+    const size_t byteStart = utf8Advance(str, 0, start);
+    const size_t byteEnd = utf8Advance(str, byteStart, length);
 
     return str.substr(byteStart, byteEnd - byteStart);
 }

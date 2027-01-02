@@ -287,10 +287,8 @@ class Utils {
     static bool isSequence(const std::any& result);
     static std::any convertNumber(const std::any& n);
     static JList arrayify(const std::any& value);
-    static void checkUrl(const std::string& str);
     static std::any convertValue(const std::any& val);
     static std::any convertNulls(const std::any& res);
-    static void quote(const std::string& string, std::ostringstream& w);
 
     // The hidden entry of an object, see ObjectId
     static bool isObjectId(const std::any& value) {

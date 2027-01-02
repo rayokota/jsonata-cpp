@@ -826,6 +826,56 @@ TEST_F(StringTest, decodeMalformedUrl) {
     }
 }
 
+TEST_F(StringTest, encodeUrlOfAnyString) {
+    for (const std::string function : {"$encodeUrl", "$encodeUrlComponent"}) {
+        // A surrogate can't be encoded
+        for (const std::string text : {R"('a\udc00')", R"('\ude00b')", "$base64decode('8A==')"}) {
+            try {
+                Jsonata(function + "(" + text + ")").evaluate(nullptr);
+                ADD_FAILURE() << "Expected JException for " << function << " " << text;
+            } catch (const JException& ex) {
+                EXPECT_EQ(ex.getError(), "D3140") << function << " " << text;
+            }
+        }
+        // The first bytes of U+D000 are like those of a surrogate
+        EXPECT_EQ(evalExpr(function + "('\xED\x80\x80')"), "%ED%80%80");
+        EXPECT_EQ(evalExpr(function + R"(('a\u0000b'))"), "a%00b");
+    }
+}
+
+// With the address sanitizer, these fail if a byte after the string is read
+TEST_F(StringTest, incompleteCharacters) {
+    const std::string text(46, 'a');
+    // 46 letters and the first byte of a character of four bytes, which counts
+    // as a character
+    const std::string decoded =
+        "$base64decode('YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYfA=')";
+    EXPECT_EQ(evalExpr("$length(" + decoded + ")"), 47);
+    EXPECT_EQ(evalExpr("$substring(" + decoded + ", 0, 46)"), text);
+    EXPECT_EQ(evalExpr("$substring(" + decoded + ", -3, 2)"), "aa");
+    EXPECT_EQ(evalExpr("$length($substring(" + decoded + ", 46))"), 1);
+    EXPECT_EQ(evalExpr("$length($pad(" + decoded + ", 50))"), 50);
+    EXPECT_EQ(evalExpr("$length($pad('b', -50, " + decoded + "))"), 50);
+    // The bytes after the first one are not skipped
+    EXPECT_EQ(evalExpr("$substring($base64decode('8GFiYw=='), 1)"), "abc");
+    // A length that goes past the end
+    EXPECT_EQ(Jsonata("$substring($, 46, 47)").evaluate(nlohmann::ordered_json(text + "b")), "b");
+    EXPECT_EQ(evalExpr("$substring('é日😀', 1, 3)"), "日😀");
+    // Surrogates are characters
+    EXPECT_EQ(evalExpr(R"($length('a\ude00b'))"), 3);
+
+    for (const std::string expression :
+         std::vector<std::string>{"\xF0", "'" + text + "\xF0", "'" + text + "\xE6\x97", "'\xE9'",
+                                  "/* \xFF */ 1", "'\x80'"}) {
+        try {
+            Jsonata jsonata(expression);
+            ADD_FAILURE() << "Expected JException";
+        } catch (const JException& ex) {
+            EXPECT_EQ(ex.getError(), "S0201");
+        }
+    }
+}
+
 TEST_F(StringTest, formatNumberRounding) {
     const std::vector<std::tuple<double, std::string, std::string>> cases = {
         // Halves are rounded to even, as in $round

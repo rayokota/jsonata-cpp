@@ -31,13 +31,17 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <regex>
 #include <set>
 #include <sstream>
+#include <tuple>
+#include <utility>
 #include "ClassicLocale.h"
 
 namespace jsonata {
@@ -2661,9 +2665,13 @@ void Functions::quoteString(std::ostringstream& os, const std::string& str) {
                 os << "\\t";
                 break;
             default:
-                if (c < 0x20) {
-                    os << "\\u" << std::hex << std::setw(4) << std::setfill('0')
-                       << static_cast<int64_t>(c);
+                // char can be signed, and then the bytes of a non-ASCII
+                // character are negative
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    // Not with std::hex, which would stay set for the numbers
+                    // that follow
+                    constexpr char hexDigits[] = "0123456789abcdef";
+                    os << "\\u00" << hexDigits[c >> 4] << hexDigits[c & 0xf];
                 } else {
                     os << c;
                 }
@@ -3195,6 +3203,69 @@ std::optional<std::string> Functions::pad(const std::string& str, int64_t width,
 
 // Helper function to format number with pattern following Java DecimalFormat
 // logic
+// The shortest decimal digits that read back as the same number, without
+// trailing zeros. The number is 0.DIGITS * 10^exponent.
+struct DecimalDigits {
+    std::string digits;
+    int64_t exponent = 0;
+};
+
+static DecimalDigits toDecimalDigits(double value) {
+    DecimalDigits result;
+    if (value == 0) return result;
+    std::string text;
+    // Up to 15 digits are always kept, except in subnormal numbers
+    const int minDigits = value < std::numeric_limits<double>::min() ? 1 : 15;
+    for (int digits = minDigits; digits <= 17; digits++) {
+        ClassicOStringStream oss;
+        oss << std::scientific << std::setprecision(digits - 1) << value;
+        text = oss.str();
+        if (classicStrtod(text.c_str(), nullptr) == value) break;
+    }
+    const size_t ePos = text.find('e');
+    result.digits = text.substr(0, ePos);
+    result.digits.erase(1, 1);  // the decimal point
+    result.digits.erase(result.digits.find_last_not_of('0') + 1);
+    result.exponent = std::stoll(text.substr(ePos + 1)) + 1;
+    return result;
+}
+
+// Rounds to a number of decimal places, with halves to the even digit. Returns
+// the integer part, which is "0" for a number below 1, and the decimal places.
+static std::pair<std::string, std::string> roundHalfEven(
+    const DecimalDigits& value, int64_t places) {
+    const std::string& digits = value.digits;
+    const int64_t length = static_cast<int64_t>(digits.length());
+    const int64_t kept = value.exponent + places;
+    std::string result;
+    if (kept >= length) {
+        result = digits;
+        // Zero has no digits, and its exponent is 0
+        result.append(static_cast<size_t>(kept - length), '0');
+    } else if (kept >= 0) {
+        result = digits.substr(0, static_cast<size_t>(kept));
+        const char next = digits[static_cast<size_t>(kept)];
+        // There are no trailing zeros, so any further digit is more than a half
+        const bool isHalf = next == '5' && kept + 1 == length;
+        const bool isOdd = kept > 0 && (result.back() - '0') % 2 == 1;
+        if (isHalf ? isOdd : next >= '5') {
+            size_t i = result.length();
+            while (i > 0 && result[i - 1] == '9') result[--i] = '0';
+            if (i > 0) {
+                result[i - 1]++;
+            } else {
+                result.insert(0, 1, '1');
+            }
+        }
+    }
+    const size_t decimals = static_cast<size_t>(places);
+    if (result.length() <= decimals) {
+        result.insert(0, decimals + 1 - result.length(), '0');
+    }
+    const size_t point = result.length() - decimals;
+    return {result.substr(0, point), result.substr(point)};
+}
+
 std::string Functions::formatNumberWithPattern(double value,
                                                const std::string& pattern,
                                                const FormatSymbols& symbols) {
@@ -3388,103 +3459,41 @@ std::string Functions::formatNumberWithPattern(double value,
         oss << symbols.minusSign;
     }
 
-    // Round the value to the required precision
-    double multiplier = std::pow(10.0, maxFractionalDigits);
-    double rounded = std::round(value * multiplier) / multiplier;
-    if (std::abs(value * multiplier) >= 0x1p53) {
-        // The number has no more digits than that, and rounding it could only
-        // change it
-        rounded = value;
+    // The percent or per-mille multiplier can overflow
+    if (std::isinf(value)) {
+        return prefix + oss.str() + symbols.infinity + suffix;
     }
 
-    // Split into integer and fractional parts - handle large numbers properly
-    int64_t integerValue;
-    double fractionalValue;
+    // Round the decimal digits of the number, as its binary value can be on the
+    // other side of a half
+    auto [intStr, fracStr] =
+        roundHalfEven(toDecimalDigits(value), maxFractionalDigits);
 
-    // Check if the number is too large for long long
-    if (rounded >= static_cast<double>(LLONG_MAX) ||
-        rounded < static_cast<double>(LLONG_MIN)) {
-        // For very large numbers, format as string
-        ClassicOStringStream tempOss;
-        tempOss << std::fixed << std::setprecision(0) << std::floor(rounded);
-        std::string intStr = tempOss.str();
-        fractionalValue = rounded - std::floor(rounded);
-
-        // Apply minimum integer digits (zero padding)
-        while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
-            intStr = "0" + intStr;
-        }
-
-        // Apply grouping if needed
-        if (hasGrouping &&
-            static_cast<int64_t>(intStr.length()) > groupingInterval) {
-            std::string grouped;
-            int64_t count = 0;
-            for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
-                if (count > 0 && count % groupingInterval == 0) {
-                    grouped = symbols.groupingSeparator + grouped;
-                }
-                grouped = intStr[static_cast<size_t>(i)] + grouped;
-                count++;
-            }
-            intStr = grouped;
-        }
-
-        oss << intStr;
-    } else {
-        integerValue = static_cast<int64_t>(rounded);
-        fractionalValue = rounded - integerValue;
-
-        // Format integer part with padding and grouping
-        std::string intStr = std::to_string(integerValue);
-
-        // Apply minimum integer digits (zero padding)
-        while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
-            intStr = "0" + intStr;
-        }
-
-        // Apply grouping if needed
-        if (hasGrouping &&
-            static_cast<int64_t>(intStr.length()) > groupingInterval) {
-            std::string grouped;
-            int64_t count = 0;
-            for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
-                if (count > 0 && count % groupingInterval == 0) {
-                    grouped = symbols.groupingSeparator + grouped;
-                }
-                grouped = intStr[static_cast<size_t>(i)] + grouped;
-                count++;
-            }
-            intStr = grouped;
-        }
-
-        oss << intStr;
+    // Apply minimum integer digits (zero padding)
+    while (static_cast<int64_t>(intStr.length()) < minIntegerDigits) {
+        intStr = "0" + intStr;
     }
+
+    // Apply grouping if needed
+    if (hasGrouping &&
+        static_cast<int64_t>(intStr.length()) > groupingInterval) {
+        std::string grouped;
+        int64_t count = 0;
+        for (int64_t i = static_cast<int64_t>(intStr.length()) - 1; i >= 0; i--) {
+            if (count > 0 && count % groupingInterval == 0) {
+                grouped = symbols.groupingSeparator + grouped;
+            }
+            grouped = intStr[static_cast<size_t>(i)] + grouped;
+            count++;
+        }
+        intStr = grouped;
+    }
+
+    oss << intStr;
 
     // Format fractional part
     if (maxFractionalDigits > 0) {
         oss << symbols.decimalSeparator;
-
-        // Get fractional digits
-        std::string fracStr = "";
-        if (fractionalValue > 0) {
-            ClassicOStringStream fracOss;
-            fracOss << std::fixed << std::setprecision(maxFractionalDigits)
-                    << fractionalValue;
-            std::string fracFull = fracOss.str();
-            size_t dotPos = fracFull.find('.');
-            if (dotPos != std::string::npos && dotPos + 1 < fracFull.length()) {
-                fracStr = fracFull.substr(dotPos + 1);
-            }
-        }
-
-        // Pad or truncate to required length
-        while (fracStr.length() < static_cast<size_t>(maxFractionalDigits)) {
-            fracStr += "0";
-        }
-        if (fracStr.length() > static_cast<size_t>(maxFractionalDigits)) {
-            fracStr = fracStr.substr(0, maxFractionalDigits);
-        }
 
         // Remove trailing zeros if they're optional
         while (fracStr.length() > static_cast<size_t>(minFractionalDigits) &&
@@ -3610,43 +3619,25 @@ std::string Functions::formatScientificNotation(double value,
     // Count minimum exponent digits
     int64_t minExponentDigits = exponentPart.length();
 
-    // Calculate exponent and adjust mantissa for required integer digits
+    // Choose the exponent that leaves the required number of integer digits in
+    // the mantissa. For patterns like ".00e0" the mantissa is between 0.1 and 1.
+    DecimalDigits mantissa = toDecimalDigits(value);
     int64_t exponent = 0;
     if (value != 0) {
-        // Java DecimalFormat adjusts exponent so mantissa has exactly the
-        // number of integer digits specified
-        exponent = static_cast<int64_t>(std::floor(std::log10(std::abs(value))));
-
-        if (integerDigits == 0) {
-            // For patterns like ".00e0", we want to keep the fractional part
-            // Adjust so that the number is between 0.1 and 1.0
-            exponent = exponent + 1;  // Add 1 to shift decimal point right
-            value /= std::pow(10.0, exponent);
-        } else {
-            // Normal case - adjust exponent to get desired number of integer
-            // digits
-            exponent = exponent - (integerDigits - 1);
-            value /= std::pow(10.0, exponent);
-        }
+        exponent = mantissa.exponent - integerDigits;
+        mantissa.exponent = integerDigits;
     }
 
     // Round mantissa to required precision
-    double multiplier = std::pow(10.0, fractionalDigits);
-    value = std::round(value * multiplier) / multiplier;
+    auto [intStr, fracStr] = roundHalfEven(mantissa, fractionalDigits);
 
-    // Adjust if rounding caused overflow
-    if (integerDigits > 0) {
-        double upperLimit = std::pow(10.0, integerDigits);
-        if (value >= upperLimit) {
-            value /= 10.0;
-            exponent++;
-        }
-    } else {
-        // For fractional-only patterns, ensure value < 1.0
-        if (value >= 1.0) {
-            value /= 10.0;
-            exponent++;
-        }
+    // Adjust if rounding added a digit, as in 9.99 -> 10.0
+    if (value != 0 && (integerDigits > 0
+                           ? static_cast<int64_t>(intStr.length()) > integerDigits
+                           : intStr != "0")) {
+        mantissa.exponent--;
+        exponent++;
+        std::tie(intStr, fracStr) = roundHalfEven(mantissa, fractionalDigits);
     }
 
     ClassicOStringStream oss;
@@ -3658,22 +3649,10 @@ std::string Functions::formatScientificNotation(double value,
     // Format mantissa with required precision
     if (integerDigits == 0) {
         // For patterns like ".00e0", format fractional part only
-        ClassicOStringStream fracOss;
-        fracOss << std::fixed << std::setprecision(fractionalDigits) << value;
-        std::string valueStr = fracOss.str();
-
-        // Find decimal position and extract fractional part
-        size_t dotPos = valueStr.find('.');
-        if (dotPos != std::string::npos && dotPos + 1 < valueStr.length()) {
-            std::string fracPart = valueStr.substr(dotPos + 1);
-            oss << symbols.decimalSeparator << fracPart;
-        } else {
-            // No decimal part, but pattern requires it
-            std::string zeros(fractionalDigits, '0');
-            oss << symbols.decimalSeparator << zeros;
-        }
+        oss << symbols.decimalSeparator << fracStr;
     } else {
-        oss << std::fixed << std::setprecision(fractionalDigits) << value;
+        oss << intStr;
+        if (fractionalDigits > 0) oss << symbols.decimalSeparator << fracStr;
     }
 
     // Replace standard digits with custom zero-digit if specified
@@ -4521,8 +4500,6 @@ std::optional<std::string> Functions::decodeUrlComponent(
                     throw JException("D3140", static_cast<int64_t>(i),
                                      std::string("decodeUrlComponent"));
                 }
-            } else if (str[i] == '+') {
-                result += ' ';
             } else {
                 result += str[i];
             }
@@ -4595,30 +4572,12 @@ std::optional<std::string> Functions::encodeUrl(const std::string& str) {
     // Java: Utils.checkUrl(str);
     checkUrl(str, "encodeUrl");
 
-    // Java logic: try to parse as URL and encode only query part
-    try {
-        // Simple URL parsing to find query part
-        size_t queryStart = str.find('?');
-        if (queryStart != std::string::npos) {
-            // Found query parameter - encode only the query part
-            std::string beforeQuery =
-                str.substr(0, queryStart + 1);  // Include the '?'
-            std::string query = str.substr(queryStart + 1);
-
-            // Java: return strResult + encodeURI(query);
-            return beforeQuery + encodeURI(query);
-        }
-    } catch (...) {
-        // Java: ignore and return default
-    }
-
-    // Java: return URLEncoder.encode(str, StandardCharsets.UTF_8);
-    return urlEncode(str);
+    return encodeURI(str);
 }
 
 std::optional<std::string> Functions::decodeUrl(const std::string& str) {
-    // Match Java reference implementation exactly - same logic as
-    // decodeUrlComponent
+    // Same logic as decodeUrlComponent, but like decodeURI of JavaScript it
+    // keeps the escapes of the characters that have a meaning in a URL
     if (str.empty()) {
         // Return null for empty input as per Java implementation
         return std::nullopt;
@@ -4635,15 +4594,18 @@ std::optional<std::string> Functions::decodeUrl(const std::string& str) {
                 }
                 try {
                     int64_t value = std::stoi(str.substr(i + 1, 2), nullptr, 16);
-                    result += static_cast<char>(value);
+                    if (value != 0 &&
+                        std::strchr(";/?:@&=+$,#", static_cast<int>(value))) {
+                        result += str.substr(i, 3);
+                    } else {
+                        result += static_cast<char>(value);
+                    }
                     i += 2;
                 } catch (...) {
                     // Invalid hex sequence - this is malformed URL
                     throw JException("D3140", static_cast<int64_t>(i),
                                      std::string("decodeUrl"));
                 }
-            } else if (str[i] == '+') {
-                result += ' ';
             } else {
                 result += str[i];
             }

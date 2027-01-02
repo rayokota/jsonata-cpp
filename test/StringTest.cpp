@@ -7,6 +7,8 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <tuple>
+#include <utility>
 
 namespace jsonata {
 
@@ -764,6 +766,63 @@ TEST_F(StringTest, numberFromString) {
         } catch (const JException& ex) {
             EXPECT_EQ(ex.getError(), "D3030") << text;
         }
+    }
+}
+
+TEST_F(StringTest, nonAsciiInArraysAndObjects) {
+    EXPECT_EQ(Jsonata("$string($)").evaluate(nlohmann::ordered_json::parse(
+                  R"({"größe": ["é", "日本", "😀", "a\n"]})")),
+              "{\"größe\":[\"é\",\"日本\",\"😀\",\"a\\n\"]}");
+    EXPECT_EQ(evalExpr("$string(['é'], true)"), "[\n  \"é\"\n]");
+    EXPECT_EQ(evalExpr("'Customer: ' & {'name': 'Zoë'}"), "Customer: {\"name\":\"Zoë\"}");
+    // Escaping a control character doesn't change the numbers after it
+    EXPECT_EQ(evalExpr(R"($string(['\u0001\u001f', 10, 255]))"), R"(["\u0001\u001f",10,255])");
+}
+
+TEST_F(StringTest, decodeUrl) {
+    auto decode = [](const std::string& function, const std::string& url) {
+        return Jsonata(function + "($)").evaluate(nlohmann::ordered_json(url)).get<std::string>();
+    };
+    // Escapes of the characters that have a meaning in a URL are kept
+    EXPECT_EQ(decode("$decodeUrl", "https://example.com/search?q=AT%26T%20caf%C3%A9&lang=en"),
+              "https://example.com/search?q=AT%26T café&lang=en");
+    const std::string reserved = "%3B%2F%3F%3A%40%26%3D%2B%24%2C%23";
+    EXPECT_EQ(decode("$decodeUrl", reserved), reserved);
+    EXPECT_EQ(decode("$decodeUrl", "%3b%2f"), "%3b%2f");
+    EXPECT_EQ(decode("$decodeUrl", "%2526%25%21%27%28%29%2A"), "%26%!'()*");
+    EXPECT_EQ(decode("$decodeUrl", "%00"), std::string(1, '\0'));
+    EXPECT_EQ(decode("$decodeUrlComponent", reserved), ";/?:@&=+$,#");
+    // A plus sign is not a space
+    EXPECT_EQ(decode("$decodeUrl", "a+b%20c"), "a+b c");
+    EXPECT_EQ(decode("$decodeUrlComponent", "a+b%2Bc"), "a+b+c");
+    // so $encodeUrl doesn't write a space as one, with or without a query
+    EXPECT_EQ(decode("$encodeUrl", "a b+c/é"), "a%20b+c/%C3%A9");
+    EXPECT_EQ(decode("$encodeUrl", "http://x.com/a b?q=c d"), "http://x.com/a%20b?q=c%20d");
+    EXPECT_EQ(evalExpr("$decodeUrl($encodeUrl('a b+c'))"), "a b+c");
+}
+
+TEST_F(StringTest, formatNumberRounding) {
+    const std::vector<std::tuple<double, std::string, std::string>> cases = {
+        // Halves are rounded to even, as in $round
+        {2.5, "0", "2"}, {3.5, "0", "4"}, {-3.5, "0", "-4"}, {0.5, "0", "0"},
+        {0.125, "0.00", "0.12"}, {2.51, "0", "3"}, {999.5, "#,##0", "1,000"},
+        // The decimal digits count, not the binary value
+        {1.115, "0.00", "1.12"}, {2.345, "0.00", "2.34"}, {0.575, "0.00", "0.58"},
+        {0.125, "0%", "12%"}, {0.0035, "0‰", "4‰"},
+        // 0.575 * 100 is less than 57.5, as in JavaScript
+        {0.575, "0%", "57%"},
+        {0.004, "0.00", "0.00"}, {0.0004, "0.00", "0.00"}, {0, "0.00", "0.00"},
+        {1e21, "0%", "100000000000000000000000%"},
+        {-1e308, "0.00%", "-Infinity%"},
+        {123456789012345680000.0, "0", "123456789012345680000"},
+        // The mantissa of an exponent
+        {0.125, "0.0e0", "1.2e-1"}, {-5.85, "0.0e0", "-5.8e0"}, {9.95, "0.0e0", "1.0e1"},
+        {9999, "00.0e0", "10.0e3"}, {0.995, ".00e0", ".10e1"}, {0, "0.0e0", "0.0e0"},
+        {5e-324, "0.0e0", "5.0e-324"}};
+    for (const auto& [value, picture, expected] : cases) {
+        const nlohmann::ordered_json input = {{"v", value}, {"p", picture}};
+        EXPECT_EQ(Jsonata("$formatNumber(v, p)").evaluate(input), expected)
+            << value << " " << picture;
     }
 }
 

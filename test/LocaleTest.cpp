@@ -54,7 +54,7 @@ protected:
             {"$uppercase('title i')", "\"TITLE I\""},
             {"$lowercase('TITLE I')", "\"title i\""},
             {"$match('TITLE', /title/i).match", "\"TITLE\""},
-            {"$encodeUrl('a,b\xc3\xa9')", "\"a%2Cb%C3%A9\""}};
+            {"$encodeUrl('a,b\xc3\xa9')", "\"a,b%C3%A9\""}};
         for (const auto& [text, expected] : cases) {
             Jsonata expr(text);
             EXPECT_EQ(expr.evaluate(nullptr).dump(), expected) << text;

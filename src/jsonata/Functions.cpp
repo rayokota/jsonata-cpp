@@ -4485,92 +4485,74 @@ std::optional<std::string> Functions::encodeUrlComponent(
     return encoded;
 }
 
+// Decodes like decodeURI (keepReserved) or decodeURIComponent of JavaScript
+static std::string decodeURI(const std::string& str,
+                             const std::string& functionName,
+                             bool keepReserved) {
+    std::string result;
+    size_t pos = 0;
+
+    auto malformed = [&]() {
+        return JException("D3140", static_cast<int64_t>(pos), functionName);
+    };
+    auto hexDigit = [&](size_t i) {
+        const char c = i < str.length() ? str[i] : '\0';
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        throw malformed();
+    };
+    // Reads an escape such as %2F
+    auto readByte = [&]() {
+        if (pos >= str.length() || str[pos] != '%') throw malformed();
+        const int byte = hexDigit(pos + 1) * 16 + hexDigit(pos + 2);
+        pos += 3;
+        return byte;
+    };
+
+    while (pos < str.length()) {
+        if (str[pos] != '%') {
+            result += str[pos++];
+            continue;
+        }
+
+        const size_t start = pos;
+        const int first = readByte();
+        if (first < 0x80) {
+            // Escapes of the characters that have a meaning in a URL are kept
+            if (keepReserved && first != 0 &&
+                std::strchr(";/?:@&=+$,#", first)) {
+                result += str.substr(start, 3);
+            } else {
+                result += static_cast<char>(first);
+            }
+            continue;
+        }
+
+        // All the bytes of a UTF-8 character have to be escaped
+        const int length = first >= 0xF0 ? 4 : first >= 0xE0 ? 3 : 2;
+        std::string character(1, static_cast<char>(first));
+        for (int i = 1; i < length; i++) {
+            character += static_cast<char>(readByte());
+        }
+        if (!utf8::is_valid(character)) {
+            pos = start;
+            throw malformed();
+        }
+        result += character;
+    }
+
+    return result;
+}
+
 std::optional<std::string> Functions::decodeUrlComponent(
     const std::string& str) {
-    // Match Java reference implementation exactly
     if (str.empty()) {
         // Return null for empty input as per Java implementation
         return std::nullopt;
     }
 
-    std::string result;
-    try {
-        for (size_t i = 0; i < str.length(); ++i) {
-            if (str[i] == '%') {
-                if (i + 2 >= str.length()) {
-                    // Incomplete percent encoding - malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                try {
-                    int64_t value = std::stoi(str.substr(i + 1, 2), nullptr, 16);
-                    result += static_cast<char>(value);
-                    i += 2;
-                } catch (...) {
-                    // Invalid hex sequence - this is malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-            } else {
-                result += str[i];
-            }
-        }
-
-        // Simple validation: check for incomplete UTF-8 sequences only for
-        // specific patterns The test case '%E0%A4%A' translates to bytes [0xE0,
-        // 0xA4, ?] which starts a 3-byte UTF-8 sequence but is missing the
-        // third byte, making it malformed.
-        for (size_t i = 0; i < result.length(); ++i) {
-            unsigned char c = static_cast<unsigned char>(result[i]);
-            if (c >= 0xE0 && c <= 0xEF) {
-                // 3-byte UTF-8 sequence start
-                if (i + 2 >= result.length()) {
-                    // Incomplete 3-byte sequence - this is the specific case we
-                    // need to catch
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                unsigned char c1 = static_cast<unsigned char>(result[i + 1]);
-                unsigned char c2 = static_cast<unsigned char>(result[i + 2]);
-                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) {
-                    // Invalid continuation bytes
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 2;  // Skip the continuation bytes we just validated
-            } else if (c >= 0xF0 && c <= 0xF7) {
-                // 4-byte UTF-8 sequence start
-                if (i + 3 >= result.length()) {
-                    // Incomplete 4-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 3;  // Skip continuation bytes
-            } else if (c >= 0xC0 && c <= 0xDF) {
-                // 2-byte UTF-8 sequence start
-                if (i + 1 >= result.length()) {
-                    // Incomplete 2-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrlComponent"));
-                }
-                i += 1;  // Skip continuation byte
-            } else if (c >= 0x80 && c <= 0xBF) {
-                // Unexpected continuation byte (not preceded by valid start
-                // byte)
-                throw JException("D3140", static_cast<int64_t>(i),
-                                 std::string("decodeUrlComponent"));
-            }
-        }
-
-    } catch (const JException&) {
-        // Re-throw JException as-is
-        throw;
-    } catch (...) {
-        // Any other decoding error should be treated as malformed URL
-        throw JException("D3140", 0, std::string("decodeUrlComponent"));
-    }
-
-    return result;
+    return decodeURI(str, "decodeUrlComponent", false);
 }
 
 std::optional<std::string> Functions::encodeUrl(const std::string& str) {
@@ -4587,96 +4569,12 @@ std::optional<std::string> Functions::encodeUrl(const std::string& str) {
 }
 
 std::optional<std::string> Functions::decodeUrl(const std::string& str) {
-    // Same logic as decodeUrlComponent, but like decodeURI of JavaScript it
-    // keeps the escapes of the characters that have a meaning in a URL
     if (str.empty()) {
         // Return null for empty input as per Java implementation
         return std::nullopt;
     }
 
-    std::string result;
-    try {
-        for (size_t i = 0; i < str.length(); ++i) {
-            if (str[i] == '%') {
-                if (i + 2 >= str.length()) {
-                    // Incomplete percent encoding - malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                try {
-                    int64_t value = std::stoi(str.substr(i + 1, 2), nullptr, 16);
-                    if (value != 0 &&
-                        std::strchr(";/?:@&=+$,#", static_cast<int>(value))) {
-                        result += str.substr(i, 3);
-                    } else {
-                        result += static_cast<char>(value);
-                    }
-                    i += 2;
-                } catch (...) {
-                    // Invalid hex sequence - this is malformed URL
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-            } else {
-                result += str[i];
-            }
-        }
-
-        // Simple validation: check for incomplete UTF-8 sequences only for
-        // specific patterns The test case '%E0%A4%A' translates to bytes [0xE0,
-        // 0xA4, ?] which starts a 3-byte UTF-8 sequence but is missing the
-        // third byte, making it malformed.
-        for (size_t i = 0; i < result.length(); ++i) {
-            unsigned char c = static_cast<unsigned char>(result[i]);
-            if (c >= 0xE0 && c <= 0xEF) {
-                // 3-byte UTF-8 sequence start
-                if (i + 2 >= result.length()) {
-                    // Incomplete 3-byte sequence - this is the specific case we
-                    // need to catch
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                unsigned char c1 = static_cast<unsigned char>(result[i + 1]);
-                unsigned char c2 = static_cast<unsigned char>(result[i + 2]);
-                if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) {
-                    // Invalid continuation bytes
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 2;  // Skip the continuation bytes we just validated
-            } else if (c >= 0xF0 && c <= 0xF7) {
-                // 4-byte UTF-8 sequence start
-                if (i + 3 >= result.length()) {
-                    // Incomplete 4-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 3;  // Skip continuation bytes
-            } else if (c >= 0xC0 && c <= 0xDF) {
-                // 2-byte UTF-8 sequence start
-                if (i + 1 >= result.length()) {
-                    // Incomplete 2-byte sequence
-                    throw JException("D3140", static_cast<int64_t>(i),
-                                     std::string("decodeUrl"));
-                }
-                i += 1;  // Skip continuation byte
-            } else if (c >= 0x80 && c <= 0xBF) {
-                // Unexpected continuation byte (not preceded by valid start
-                // byte)
-                throw JException("D3140", static_cast<int64_t>(i),
-                                 std::string("decodeUrl"));
-            }
-        }
-
-    } catch (const JException&) {
-        // Re-throw JException as-is
-        throw;
-    } catch (...) {
-        // Any other decoding error should be treated as malformed URL
-        throw JException("D3140", 0, std::string("decodeUrl"));
-    }
-
-    return result;
+    return decodeURI(str, "decodeUrl", true);
 }
 
 std::optional<int64_t> Functions::dateTimeToMillis(const std::string& timestamp,

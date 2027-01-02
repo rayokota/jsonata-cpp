@@ -801,6 +801,31 @@ TEST_F(StringTest, decodeUrl) {
     EXPECT_EQ(evalExpr("$decodeUrl($encodeUrl('a b+c'))"), "a b+c");
 }
 
+TEST_F(StringTest, decodeMalformedUrl) {
+    for (const std::string function : {"$decodeUrl", "$decodeUrlComponent"}) {
+        for (const std::string url :
+             {// not two hex digits
+              "%", "%4", "a%", "%4g", "%g4", "%+5", "% 5", "%0x",
+              // incomplete UTF-8 characters
+              "%C3", "%C3a", "%C3%41", "%C3%2F", "%E0%2F", "%E6%97", "%F0%2F", "%F0%41%41%41",
+              // bytes that can't start a character, and a byte that isn't escaped
+              "%80", "%F8%80%80%80", "%FF", "%C3\u00a9",
+              // overlong forms, a surrogate, and a code point above U+10FFFF
+              "%C0%AF", "%E0%80%80", "%ED%A0%80", "%F4%90%80%80"}) {
+            try {
+                Jsonata(function + "($)").evaluate(nlohmann::ordered_json(url));
+                ADD_FAILURE() << "Expected JException for " << function << " " << url;
+            } catch (const JException& ex) {
+                EXPECT_EQ(ex.getError(), "D3140") << function << " " << url;
+            } catch (const std::exception& ex) {
+                ADD_FAILURE() << function << " " << url << ": " << ex.what();
+            }
+        }
+        EXPECT_EQ(Jsonata(function + "('%C3%A9%e6%97%a5%F0%9F%98%80%F4%8F%BF%BFé')").evaluate(nullptr),
+                  "é日😀\U0010FFFFé");
+    }
+}
+
 TEST_F(StringTest, formatNumberRounding) {
     const std::vector<std::tuple<double, std::string, std::string>> cases = {
         // Halves are rounded to even, as in $round

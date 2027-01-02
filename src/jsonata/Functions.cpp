@@ -3213,20 +3213,31 @@ struct DecimalDigits {
 static DecimalDigits toDecimalDigits(double value) {
     DecimalDigits result;
     if (value == 0) return result;
-    std::string text;
     // Up to 15 digits are always kept, except in subnormal numbers
     const int minDigits = value < std::numeric_limits<double>::min() ? 1 : 15;
-    for (int digits = minDigits; digits <= 17; digits++) {
+    for (int count = minDigits; count <= 17 && result.digits.empty(); count++) {
         ClassicOStringStream oss;
-        oss << std::scientific << std::setprecision(digits - 1) << value;
-        text = oss.str();
-        if (classicStrtod(text.c_str(), nullptr) == value) break;
+        oss << std::scientific << std::setprecision(count - 1) << value;
+        std::string digits = oss.str();
+        const size_t ePos = digits.find('e');
+        const int64_t scale = std::stoll(digits.substr(ePos + 1)) - (count - 1);
+        digits.resize(ePos);
+        if (count > 1) digits.erase(1, 1);  // the decimal point
+        const int64_t nearest = std::stoll(digits);
+        // The numbers below a power of two are closer to it than those above.
+        // So the nearest decimal can be too far below it to read back as the
+        // same number, while the next decimal above does.
+        for (const int64_t candidate : {nearest, nearest + 1}) {
+            digits = std::to_string(candidate);
+            const std::string text = digits + "e" + std::to_string(scale);
+            if (classicStrtod(text.c_str(), nullptr) == value) {
+                result.digits = digits;
+                result.exponent = scale + static_cast<int64_t>(digits.length());
+                break;
+            }
+        }
     }
-    const size_t ePos = text.find('e');
-    result.digits = text.substr(0, ePos);
-    result.digits.erase(1, 1);  // the decimal point
     result.digits.erase(result.digits.find_last_not_of('0') + 1);
-    result.exponent = std::stoll(text.substr(ePos + 1)) + 1;
     return result;
 }
 

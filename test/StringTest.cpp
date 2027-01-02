@@ -818,7 +818,11 @@ TEST_F(StringTest, formatNumberRounding) {
         // The mantissa of an exponent
         {0.125, "0.0e0", "1.2e-1"}, {-5.85, "0.0e0", "-5.8e0"}, {9.95, "0.0e0", "1.0e1"},
         {9999, "00.0e0", "10.0e3"}, {0.995, ".00e0", ".10e1"}, {0, "0.0e0", "0.0e0"},
-        {5e-324, "0.0e0", "5.0e-324"}};
+        {5e-324, "0.0e0", "5.0e-324"},
+        // Powers of two, where the nearest decimal with the fewest digits reads
+        // back as another number
+        {0x1p-24, "0.000000000000000e0", "5.960464477539063e-8"},
+        {0x1p89, "0.00", "618970019642690200000000000.00"}};
     for (const auto& [value, picture, expected] : cases) {
         const nlohmann::ordered_json input = {{"v", value}, {"p", picture}};
         EXPECT_EQ(Jsonata("$formatNumber(v, p)").evaluate(input), expected)
